@@ -29,14 +29,20 @@ function build() {
   }
 
   const exact = JSON.parse(readUtf8('src/i18n/exact.json'));
+  const extra = JSON.parse(readUtf8('src/i18n/extra.json'));
   const patterns = JSON.parse(readUtf8('src/i18n/patterns.json'));
 
   if (!exact || typeof exact !== 'object' || Array.isArray(exact)) {
     throw new Error('src/i18n/exact.json must be a JSON object.');
   }
+  if (!extra || typeof extra !== 'object' || Array.isArray(extra)) {
+    throw new Error('src/i18n/extra.json must be a JSON object.');
+  }
   if (!Array.isArray(patterns)) {
     throw new Error('src/i18n/patterns.json must be a JSON array.');
   }
+
+  const mergedExact = Object.assign({}, exact, extra);
 
   for (let i = 0; i < patterns.length; i++) {
     const entry = patterns[i];
@@ -52,7 +58,7 @@ function build() {
   const branchIndicator = stripNodeExports(readUtf8('src/features/branch-indicator.js'));
   const main = stripNodeExports(readUtf8('src/main.js'));
 
-  const i18nDataJson = JSON.stringify({ exact, patterns }, null, 2);
+  const i18nDataJson = JSON.stringify({ exact: mergedExact, patterns }, null, 2);
 
   const bundle = [
     meta,
@@ -82,7 +88,7 @@ function build() {
   const outPath = path.join(distDir, 'antigravity-remote-zh.user.js');
   fs.writeFileSync(outPath, bundle, 'utf8');
 
-  const exactCount = Object.keys(exact).length;
+  const exactCount = Object.keys(mergedExact).length;
   const patternCount = patterns.length;
   const sizeKb = (Buffer.byteLength(bundle, 'utf8') / 1024).toFixed(1);
   console.log(

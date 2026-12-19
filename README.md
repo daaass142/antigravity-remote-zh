@@ -26,7 +26,8 @@ src/
   features/ui-enhancements.js   # 样式注入（描述换行、隐藏下载按钮）
   features/auto-translate.js    # Google 翻译自动补全与本地持久化词典
   features/branch-indicator.js  # Git 分支徽章与分支列表弹窗
-  i18n/exact.json               # 精确词条映射
+  i18n/exact.json               # 基础精确词条映射
+  i18n/extra.json               # 补充与润色 UI 词条映射
   i18n/patterns.json            # 正则替换规则
 scripts/build.mjs               # 打包脚本
 test/build.test.mjs             # 词库、构建与单元测试

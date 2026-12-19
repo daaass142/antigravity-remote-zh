@@ -17,6 +17,7 @@ const distPath = path.join(ROOT_DIR, 'dist/antigravity-remote-zh.user.js');
 
 test('1. i18n JSON dictionaries parse cleanly and all regex patterns compile', () => {
   const exact = JSON.parse(fs.readFileSync(exactPath, 'utf8'));
+  const extra = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'src/i18n/extra.json'), 'utf8'));
   const patterns = JSON.parse(fs.readFileSync(patternsPath, 'utf8'));
 
   assert.equal(typeof exact, 'object');
@@ -25,6 +26,14 @@ test('1. i18n JSON dictionaries parse cleanly and all regex patterns compile', (
   assert.ok(exactKeys.length >= 5000, `Expected >= 5000 exact entries, got ${exactKeys.length}`);
   for (const key of exactKeys) {
     assert.equal(typeof exact[key], 'string', `Exact value for "${key}" must be a string`);
+  }
+
+  assert.equal(typeof extra, 'object');
+  assert.ok(!Array.isArray(extra));
+  const extraKeys = Object.keys(extra);
+  assert.ok(extraKeys.length >= 400, `Expected >= 400 extra entries, got ${extraKeys.length}`);
+  for (const key of extraKeys) {
+    assert.equal(typeof extra[key], 'string', `Extra value for "${key}" must be a string`);
   }
 
   assert.ok(Array.isArray(patterns));
