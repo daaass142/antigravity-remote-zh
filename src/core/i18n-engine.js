@@ -293,6 +293,16 @@ function startI18nRuntime(root) {
     'plugin-hook-list': 1,
     'plugin-suggested-prompt-row': 1,
     'menu-option-label': 1,
+    'csv-file-viewer': 1,
+    'notebook-viewer': 1,
+    'pdf-text-layer': 1,
+    'memory-file-content': 1,
+    'markdown-frontmatter': 1,
+    'agent-topic-artifact-viewer-content': 1,
+    'agent-topic-artifact-code': 1,
+    'agent-topic-artifact-markdown': 1,
+    'doc-row-title': 1,
+    'file-title-name': 1,
     'agy-branch-badge': 1,
     'agy-branch-popover': 1
   };
