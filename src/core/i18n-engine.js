@@ -193,6 +193,7 @@ function startI18nRuntime(root) {
 
   var I18N_DATA = (root && root.__AGY_I18N_DATA__) || { exact: {}, patterns: [] };
   var defaultEngine = createI18nEngine(I18N_DATA);
+  var exactDict = defaultEngine.exactDict;
   var translationCache = defaultEngine.cache;
   var translateSingleUnit = defaultEngine.translate;
   var autoTranslator = (typeof createAutoTranslator === 'function')
