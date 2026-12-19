@@ -55,7 +55,9 @@ test('3. compiled UserScript has valid metadata, features, and v2.3.0 performanc
 
   assert.ok(script.startsWith('// ==UserScript==\n'), 'Must start with // ==UserScript==');
   assert.ok(script.includes('// ==/UserScript=='), 'Must contain // ==/UserScript==');
-  assert.match(script, /\/\/ @version\s+2\.4\.0/);
+  assert.match(script, /\/\/ @version\s+2\.5\.0/);
+  assert.match(script, /\/\/ @grant\s+GM_xmlhttpRequest/);
+  assert.match(script, /\/\/ @connect\s+translate\.googleapis\.com/);
   assert.match(script, /\/\/ @license\s+MIT/);
   assert.doesNotMatch(script, /greasyfork\.org\/scripts\/606079/, 'Must not include legacy Greasy Fork script 606079 URLs');
   assert.doesNotMatch(script, /@downloadURL|@updateURL/, 'Must not include third-party @downloadURL/@updateURL');
@@ -324,4 +326,73 @@ test('6. worktree branch resolution, newConvoWorkspace, and VCS subscription tra
 
   subMgr.cleanup(fakeStore);
   assert.equal(subMgr.subscriptions.size, 0);
+});
+
+test('7. auto-translate filter, Google response parser, batching and persistence', async () => {
+  const {
+    isAutoTranslatableText,
+    buildGoogleTranslateUrl,
+    parseGoogleTranslateResponse,
+    createAutoTranslator
+  } = require(path.join(ROOT_DIR, 'src/features/auto-translate.js'));
+
+  assert.equal(isAutoTranslatableText('New Workspace'), true);
+  assert.equal(isAutoTranslatableText('Enable auto-save for drafts'), true);
+  assert.equal(isAutoTranslatableText('已经翻译好的中文'), false);
+  assert.equal(isAutoTranslatableText('https://antigravity.google.com/remote'), false);
+  assert.equal(isAutoTranslatableText('package.json'), false);
+  assert.equal(isAutoTranslatableText('getRepoInfos'), false);
+  assert.equal(isAutoTranslatableText('snake_case_id'), false);
+  assert.equal(isAutoTranslatableText('Gemini Neon Medium'), false);
+  assert.equal(isAutoTranslatableText('Ctrl+Shift+P'), false);
+  assert.equal(isAutoTranslatableText('v2.5.0'), false);
+
+  const url = buildGoogleTranslateUrl('Hello World', 'en', 'zh-CN');
+  assert.ok(url.startsWith('https://translate.googleapis.com/translate_a/single?client=gtx'));
+  assert.equal(parseGoogleTranslateResponse([[['你好世界', 'Hello World']]]), '你好世界');
+
+  const exactDict = Object.create(null);
+  const cache = new Map();
+  let savedDict = null;
+  const translatedEvents = [];
+
+  const translator = createAutoTranslator({
+    exactDict,
+    translationCache: cache,
+    loadDict: () => Promise.resolve({ 'Cached Label': '已缓存标签' }),
+    saveDict: (d) => { savedDict = { ...d }; },
+    requestJson: async (reqUrl) => {
+      const q = new URL(reqUrl).searchParams.get('q') || '';
+      const lines = q.split('\n');
+      const map = {
+        'Quick Action': '快捷操作',
+        'Switch Branch': '切换分支'
+      };
+      return [lines.map((line, idx) => [(map[line] || line) + (idx < lines.length - 1 ? '\n' : ''), line])];
+    },
+    onTranslated: (src, zh, targets) => {
+      translatedEvents.push({ src, zh, count: targets.length });
+    }
+  });
+
+  await translator.ready;
+  assert.equal(exactDict['Cached Label'], '已缓存标签');
+
+  const fakeNode1 = { nodeType: 3 };
+  const fakeNode2 = { nodeType: 3 };
+  assert.equal(translator.enqueue('Quick Action', fakeNode1), true);
+  assert.equal(translator.enqueue('Switch Branch', fakeNode2), true);
+  assert.equal(translator.enqueue('Cached Label', fakeNode1), false);
+  assert.equal(translator.enqueue('package.json', fakeNode1), false);
+
+  await new Promise((r) => setTimeout(r, 400));
+  assert.equal(exactDict['Quick Action'], '快捷操作');
+  assert.equal(exactDict['Switch Branch'], '切换分支');
+  assert.equal(cache.get('Quick Action'), '快捷操作');
+  assert.equal(translatedEvents.length, 2);
+
+  await new Promise((r) => setTimeout(r, 900));
+  assert.ok(savedDict);
+  assert.equal(savedDict['Quick Action'], '快捷操作');
+  assert.equal(savedDict['Switch Branch'], '切换分支');
 });

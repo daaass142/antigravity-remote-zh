@@ -195,6 +195,35 @@ function startI18nRuntime(root) {
   var defaultEngine = createI18nEngine(I18N_DATA);
   var translationCache = defaultEngine.cache;
   var translateSingleUnit = defaultEngine.translate;
+  var autoTranslator = (typeof createAutoTranslator === 'function')
+    ? createAutoTranslator({
+      exactDict: exactDict,
+      translationCache: translationCache,
+      enabled: !(root && root.__AGY_AUTO_TRANSLATE_ENABLED__ === false),
+      onTranslated: function (_source, _translated, targets) {
+        for (var t = 0; t < targets.length; t++) {
+          var item = targets[t];
+          if (!item || !item.node) continue;
+          if (item.node.nodeType === 3) {
+            item.node._agyOriginal = undefined;
+            enqueueNode(item.node);
+          } else if (item.node.nodeType === 1 && item.attr) {
+            item.node[MARK_ATTR + '_' + item.attr] = undefined;
+            enqueueNode(item.node);
+          }
+        }
+        scheduleFlush();
+      }
+    })
+    : null;
+  if (autoTranslator && autoTranslator.ready) {
+    autoTranslator.ready.then(function (loadedCount) {
+      if (loadedCount > 0 && doc && doc.documentElement) {
+        enqueueNode(doc.documentElement);
+        scheduleFlush();
+      }
+    });
+  }
 
   var IGNORED_TAGS = {
     'SCRIPT': 1, 'STYLE': 1, 'CODE': 1, 'PRE': 1, 'NOSCRIPT': 1,
@@ -588,6 +617,7 @@ function startI18nRuntime(root) {
       writeLocalizedText(node, leadingSpace + translated + trailingSpace);
     } else {
       node._agyOriginal = original;
+      if (autoTranslator) autoTranslator.enqueue(trimmed, node);
     }
   }
 
@@ -650,6 +680,7 @@ function startI18nRuntime(root) {
             el[markKey] = trans;
           } else {
             el[markKey] = val;
+            if (autoTranslator) autoTranslator.enqueue(val, el, attr);
           }
         }
       }
@@ -1068,6 +1099,7 @@ function startI18nRuntime(root) {
     };
     root.__AGY_CACHE__ = translationCache;
     root.__AGY_IS_FLOATING__ = isFloatingElement;
+    root.__AGY_AUTO_TRANSLATOR__ = autoTranslator;
   }
 }
 

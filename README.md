@@ -1,6 +1,6 @@
 # antigravity-remote-zh
 
-Google Antigravity Remote Control 网页端中文汉化与界面增强油猴脚本（v2.4.0），本地离线运行，无外部网络请求。
+Google Antigravity Remote Control 网页端中文汉化与界面增强油猴脚本（v2.5.0）。
 
 ## 安装
 
@@ -10,7 +10,7 @@ https://raw.githubusercontent.com/daaass142/antigravity-remote-zh/main/dist/anti
 
 ## 功能
 
-- **界面汉化**：覆盖桌面端、移动端及 `antigravity.static.usercontent.goog` 沙箱 `iframe`，支持在油猴菜单中开关。
+- **界面汉化与自动补全词典**：内置词库覆盖桌面端、移动端及 `antigravity.static.usercontent.goog` 沙箱 `iframe`；遇到词库未收录的新英文 UI 文案时，自动调用 Google 公开翻译接口（`translate.googleapis.com`）批量补全并持久化缓存到本地，可在油猴菜单中独立开关或清空缓存。
 - **Git 分支展示与复制**：从前端 Redux 状态读取当前会话分支，在模型选择器右侧显示分支名和 `ahead/behind`；单击直接复制当前分支名，双击弹出分支列表（当前分支与主干优先，支持在数百个分支中关键词搜索并点击/回车复制），非 Git 对话自动隐藏。
 - **菜单描述换行**：取消斜杠命令等菜单描述的单行省略截断，改为自动换行。
 - **隐藏下载按钮**：隐藏左下角 `Download Desktop App` 入口。
@@ -24,6 +24,7 @@ src/
   main.js                       # 入口、来源校验与油猴菜单
   core/i18n-engine.js           # 文本替换与 MutationObserver 调度
   features/ui-enhancements.js   # 样式注入（描述换行、隐藏下载按钮）
+  features/auto-translate.js    # Google 翻译自动补全与本地持久化词典
   features/branch-indicator.js  # Git 分支徽章与分支列表弹窗
   i18n/exact.json               # 精确词条映射
   i18n/patterns.json            # 正则替换规则

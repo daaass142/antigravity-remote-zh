@@ -36,12 +36,13 @@ function bootstrapAntigravityZh(i18nData) {
   g.__AGY_REMOTE_ZH_USERSCRIPT__ = true;
 
   var STORAGE_KEY = 'agy_remote_zh_enabled';
+  var AUTO_KEY = 'agy_remote_zh_auto_enabled';
   var canPersistToggle = typeof GM_getValue === 'function' && typeof GM_setValue === 'function';
 
-  function setEnabledAndReload(nextEnabled) {
+  function setStoredAndReload(key, nextValue) {
     try {
       if (typeof GM_setValue === 'function') {
-        var res = GM_setValue(STORAGE_KEY, nextEnabled);
+        var res = GM_setValue(key, nextValue);
         if (res && typeof res.then === 'function') {
           res.then(function () {
             if (typeof location !== 'undefined' && location.reload) location.reload();
@@ -55,21 +56,30 @@ function bootstrapAntigravityZh(i18nData) {
     if (typeof location !== 'undefined' && location.reload) location.reload();
   }
 
-  function registerMenu(enabled) {
+  function registerMenu(enabled, autoEnabled) {
     try {
       if (typeof GM_registerMenuCommand !== 'function') return;
       if (enabled) {
         if (canPersistToggle) {
           GM_registerMenuCommand('⏸ 暂停汉化（切换英文原文）', function () {
-            setEnabledAndReload(false);
+            setStoredAndReload(STORAGE_KEY, false);
+          });
+          GM_registerMenuCommand(autoEnabled ? '🌐 自动翻译补全：已开启（点击关闭）' : '🌐 自动翻译补全：已关闭（点击开启）', function () {
+            setStoredAndReload(AUTO_KEY, !autoEnabled);
           });
         }
+        GM_registerMenuCommand('🗑 清空自动翻译缓存', function () {
+          if (g.__AGY_AUTO_TRANSLATOR__ && typeof g.__AGY_AUTO_TRANSLATOR__.clearCache === 'function') {
+            g.__AGY_AUTO_TRANSLATOR__.clearCache();
+          }
+          if (typeof location !== 'undefined' && location.reload) location.reload();
+        });
         GM_registerMenuCommand('🔄 重新全量扫描翻译', function () {
           if (typeof g.__AGY_RUN_FULL_SCAN__ === 'function') g.__AGY_RUN_FULL_SCAN__();
         });
       } else if (canPersistToggle) {
         GM_registerMenuCommand('▶️ 启用中文汉化', function () {
-          setEnabledAndReload(true);
+          setStoredAndReload(STORAGE_KEY, true);
         });
       }
     } catch (_) {}
@@ -118,10 +128,11 @@ function bootstrapAntigravityZh(i18nData) {
     } catch (_) {}
   }
 
-  function startWithState(enabled) {
-    registerMenu(enabled);
+  function startWithState(enabled, autoEnabled) {
+    registerMenu(enabled, autoEnabled);
     if (!enabled) return;
 
+    g.__AGY_AUTO_TRANSLATE_ENABLED__ = autoEnabled;
     g.__AGY_I18N_DATA__ = i18nData;
     wrapAttachShadow();
     startI18nRuntime(g);
@@ -134,19 +145,21 @@ function bootstrapAntigravityZh(i18nData) {
   try {
     if (typeof GM_getValue === 'function') {
       var rawEnabled = GM_getValue(STORAGE_KEY, true);
-      if (rawEnabled && typeof rawEnabled.then === 'function') {
-        rawEnabled.then(function (resolved) {
-          startWithState(parseEnabledValue(resolved));
-        }, function () {
-          startWithState(true);
+      var rawAuto = GM_getValue(AUTO_KEY, true);
+      if ((rawEnabled && typeof rawEnabled.then === 'function') || (rawAuto && typeof rawAuto.then === 'function')) {
+        Promise.all([
+          Promise.resolve(rawEnabled).catch(function () { return true; }),
+          Promise.resolve(rawAuto).catch(function () { return true; })
+        ]).then(function (vals) {
+          startWithState(parseEnabledValue(vals[0]), parseEnabledValue(vals[1]));
         });
         return;
       }
-      startWithState(parseEnabledValue(rawEnabled));
+      startWithState(parseEnabledValue(rawEnabled), parseEnabledValue(rawAuto));
       return;
     }
   } catch (_) {}
-  startWithState(true);
+  startWithState(true, true);
 }
 
 // @node-exports-start

@@ -46,6 +46,7 @@ function build() {
     new RegExp(entry.regex);
   }
 
+  const autoTranslate = stripNodeExports(readUtf8('src/features/auto-translate.js'));
   const i18nEngine = stripNodeExports(readUtf8('src/core/i18n-engine.js'));
   const uiEnhancements = stripNodeExports(readUtf8('src/features/ui-enhancements.js'));
   const branchIndicator = stripNodeExports(readUtf8('src/features/branch-indicator.js'));
@@ -60,6 +61,8 @@ function build() {
     "  'use strict';",
     '',
     indentBlock('var I18N_DATA = ' + i18nDataJson + ';'),
+    '',
+    indentBlock(autoTranslate),
     '',
     indentBlock(i18nEngine),
     '',
