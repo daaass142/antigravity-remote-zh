@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Antigravity 远程控制网页全量汉化 (Remote Control 中文)
 // @namespace    https://antigravity.google/
-// @version      2.5.1
+// @version      2.5.2
 // @description  为 Google Antigravity Remote Control 手机端与桌面端网页界面（含 antigravity.static.usercontent.goog 沙箱 iframe）提供全量中文本地化、Google 翻译自动补全本地词典、模型右侧 Git 分支展示与搜索复制、菜单描述自动换行及界面精简优化；兼容 iOS Safari（拦截 100 / Userscripts / Stay）与 Tampermonkey。
 // @author       antigravity-zh-auto
 // @license      MIT
@@ -6305,6 +6305,7 @@
       "ONLY for the native-swarm worker whose brief says it is the narrator. It watches the board and keeps the facts behind the user's Overview (view.json) current. Coordinators and other workers: do not load this.": "仅限原生 Swarm 中负责解说（narrator）的工作节点使用，用于持续监控留言板并同步更新概览视图数据（view.json）。",
       "ONLY for the coordinator of an active /swarm session. What the coordinator writes so the Swarm UI's Overview can show the swarm's goal, its groups of work and a screenshot timeline; load it before you brief and add the first workers. Outside /swarm, do not load this.": "仅限 /swarm 会话的协调者使用，用于维护 Swarm 概览面板的目标、任务分组与截图时间线。",
       "Create, customize, and package UI theme plugins (color palettes, syntax highlighting, and optional Home and Chat wallpapers). Use when the user types /theme or asks to create, make, customize, change, tune, or fix a UI theme, restyle how the app looks, pick custom colors, or add a Home or Chat wallpaper. Don't use for general plugin lifecycle (use plugin) or styling standalone web apps.": "创建、自定义和打包界面主题插件（配色方案、代码高亮以及首页/聊天壁纸）。可通过 /theme 触发，用于调整应用外观风格与配色。",
+      "Send feedback or report a problem.": "发送反馈或报告问题。",
       "Your own OAuth client": "自定义 OAuth 客户端"
     },
     "patterns": [
@@ -9227,7 +9228,8 @@
       if (!pendingNodes.length && !scanJobs.length) return;
       // 用 takeRecords() 清除自身写入产生的变更，避免频繁 disconnect/reconnect
       try {
-        if (!scanJobs.length) {
+        // 每次都把新到达的 pendingNodes 压入栈顶（LIFO），避免弹窗/菜单被积压的旧扫描饿死
+        if (pendingNodes.length) {
           for (var i = pendingNodes.length - 1; i >= 0; i--) {
             var node = pendingNodes[i];
             if (!isNodeConnected(node)) continue;
@@ -9246,9 +9248,9 @@
         }
         withScanContext(function () {
           var clock = root.performance && root.performance.now ? function () { return root.performance.now(); } : Date.now;
-          var deadline = clock() + 4;
+          var deadline = clock() + 5;
           var processed = 0;
-          while (scanJobs.length && processed < 120 && (!processed || clock() < deadline)) {
+          while (scanJobs.length && processed < 600 && (!processed || clock() < deadline)) {
             var next = scanJobs.pop();
             if (!isNodeConnected(next)) continue;
             try {
@@ -9270,15 +9272,13 @@
     function scheduleFlush() {
       if (!rafScheduled) {
         rafScheduled = true;
-        setTimeout(function () {
-          if (root.requestAnimationFrame) {
-            try {
-              root.requestAnimationFrame(flushPendingNodes);
-              return;
-            } catch (e) {}
-          }
-          flushPendingNodes();
-        }, 48);
+        if (root.requestAnimationFrame) {
+          try {
+            root.requestAnimationFrame(flushPendingNodes);
+            return;
+          } catch (e) {}
+        }
+        setTimeout(flushPendingNodes, 16);
       }
     }
 

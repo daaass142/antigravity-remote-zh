@@ -905,7 +905,8 @@ function startI18nRuntime(root) {
     if (!pendingNodes.length && !scanJobs.length) return;
     // 用 takeRecords() 清除自身写入产生的变更，避免频繁 disconnect/reconnect
     try {
-      if (!scanJobs.length) {
+      // 每次都把新到达的 pendingNodes 压入栈顶（LIFO），避免弹窗/菜单被积压的旧扫描饿死
+      if (pendingNodes.length) {
         for (var i = pendingNodes.length - 1; i >= 0; i--) {
           var node = pendingNodes[i];
           if (!isNodeConnected(node)) continue;
@@ -924,9 +925,9 @@ function startI18nRuntime(root) {
       }
       withScanContext(function () {
         var clock = root.performance && root.performance.now ? function () { return root.performance.now(); } : Date.now;
-        var deadline = clock() + 4;
+        var deadline = clock() + 5;
         var processed = 0;
-        while (scanJobs.length && processed < 120 && (!processed || clock() < deadline)) {
+        while (scanJobs.length && processed < 600 && (!processed || clock() < deadline)) {
           var next = scanJobs.pop();
           if (!isNodeConnected(next)) continue;
           try {
@@ -948,15 +949,13 @@ function startI18nRuntime(root) {
   function scheduleFlush() {
     if (!rafScheduled) {
       rafScheduled = true;
-      setTimeout(function () {
-        if (root.requestAnimationFrame) {
-          try {
-            root.requestAnimationFrame(flushPendingNodes);
-            return;
-          } catch (e) {}
-        }
-        flushPendingNodes();
-      }, 48);
+      if (root.requestAnimationFrame) {
+        try {
+          root.requestAnimationFrame(flushPendingNodes);
+          return;
+        } catch (e) {}
+      }
+      setTimeout(flushPendingNodes, 16);
     }
   }
 

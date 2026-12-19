@@ -632,5 +632,6 @@
   "ONLY for the native-swarm worker whose brief says it is the narrator. It watches the board and keeps the facts behind the user's Overview (view.json) current. Coordinators and other workers: do not load this.": "仅限原生 Swarm 中负责解说（narrator）的工作节点使用，用于持续监控留言板并同步更新概览视图数据（view.json）。",
   "ONLY for the coordinator of an active /swarm session. What the coordinator writes so the Swarm UI's Overview can show the swarm's goal, its groups of work and a screenshot timeline; load it before you brief and add the first workers. Outside /swarm, do not load this.": "仅限 /swarm 会话的协调者使用，用于维护 Swarm 概览面板的目标、任务分组与截图时间线。",
   "Create, customize, and package UI theme plugins (color palettes, syntax highlighting, and optional Home and Chat wallpapers). Use when the user types /theme or asks to create, make, customize, change, tune, or fix a UI theme, restyle how the app looks, pick custom colors, or add a Home or Chat wallpaper. Don't use for general plugin lifecycle (use plugin) or styling standalone web apps.": "创建、自定义和打包界面主题插件（配色方案、代码高亮以及首页/聊天壁纸）。可通过 /theme 触发，用于调整应用外观风格与配色。",
+  "Send feedback or report a problem.": "发送反馈或报告问题。",
   "Your own OAuth client": "自定义 OAuth 客户端"
 }
