@@ -1857,7 +1857,7 @@
       "Hourly": "每小时",
       "How this feature would help you and other users": "该功能将如何帮助您和其他用户",
       "How to render rich interactive HTML widgets inline in the chat or as standalone artifacts. Use this skill when you want to show the user diagrams, data visualizations, interactive controls, educational walkthroughs, or any rich visual content beyond plain text and markdown.": "指导如何在对话内联或作为独立产物渲染丰富的交互式 HTML 小部件。当需要向用户展示图表、数据可视化、交互式控件、教学演示或超越纯文本与 Markdown 的视觉内容时使用此技能。",
-      "How to write and run a dynamic workflow script with the `run_workflow` tool: a Python script that orchestrates many agents with `agent`, `parallel`, `pipeline`, and `phase`. Use when a task splits into many independent or staged pieces of agent work (fan out over files, modules, bugs, or review angles, then aggregate), or when the user asks for a workflow. Don't use for a single delegated task (use a subagent) or for legacy workflow files (see migrate-workflows).": "如何使用 `run_workflow` 工具编写和运行动态工作流脚本：通过 Python 脚本使用 `agent`、`parallel`、`pipeline` 和 `phase` 编排多个智能体。适用于任务可拆分为多个独立或分阶段的智能体子任务（按文件、模块、Bug 或审查维度并发分发后再聚合），或用户明确要求使用工作流时。不适用于单一委派任务（请改用子智能体）或旧版工作流文件（请参阅 migrate-workflows）。",
+      "How to write and run a dynamic workflow script with the `run_workflow` tool: a Python script that orchestrates many agents with `agent`, `parallel`, `pipeline`, and `phase`. Use when a task splits into many independent or staged pieces of agent work (fan out over files, modules, bugs, or review angles, then aggregate), or when the user asks for a workflow. Don't use for a single delegated task (use a subagent) or for legacy workflow files (see migrate-workflows).": "如何使用 run_workflow 工具编写并运行动态工作流 Python 脚本，通过 agent、parallel、pipeline 与 phase 编排多个智能体，适用于将任务拆分为多项独立或分阶段并行工作后再汇总的场景。",
       "IDE Name:": "IDE 名称:",
       "IFRAME sandbox": "IFRAME 沙箱",
       "Ignore": "忽略",
@@ -6295,6 +6295,10 @@
       "Your MCP servers": "您的 MCP 服务",
       "Your devices": "您的设备",
       "Your own": "您自己的",
+      "Guide and live docs workflow for Google Antigravity (AGY, `agy` CLI, App, IDE, extensions, Python SDK). Activate for questions on Antigravity features, models, sign-in, plans, Google Workspace, Gemini for business (Team Standard and Team Premium), pay-as-you-go (PAYG), pricing, billing, quotas, AI credits, upgrades, releases, or customizations—including short names (\"Neon\", \"Carbon\", \"Hydrogen\", \"Orchestrator\") when asking about models or plans, not unrelated products like Neon Postgres.": "Google Antigravity（AGY、agy CLI、应用、IDE、扩展、Python SDK）使用指南与实时文档工作流。适用于查询功能、模型、登录、方案、Google Workspace、企业版、按量计费、定价、账单、配额、AI 积分、升级、发布或自定义配置等问题。",
+      "Inspects the repository or pinned project files and Drive resources, installs dependencies and tools in the cloud environment, verifies builds or tests, and saves a repeatable setup script or project skill.": "检查仓库或已固定的项目文件与云端硬盘资源，在云端环境中安装依赖与工具，验证构建或测试，并保存可复用的环境配置脚本或项目技能。",
+      "Build or restyle web apps, websites, landing pages, and UI. Use for HTML/CSS/JS, Next.js/Vite/React scaffolding, or improving a page's design, styling, or layout.": "构建或重新设计 Web 应用、网站、落地页与界面。适用于 HTML/CSS/JS、Next.js/Vite/React 脚手架搭建，或优化页面设计、样式与布局。",
+      "Manage local Antigravity conversations programmatically over HTTP+JSON: create a new conversation (with an optional initial prompt), list conversations, read conversation metadata and run state, rename, archive, pin, star, tag, or group conversations, and delete conversations. Use when the user asks to list, rename, pin, star, archive, delete, or start conversations, including the current one, or when a script, plugin, or automation needs to manage conversations outside of subagent tool calls.": "通过 HTTP+JSON 以编程方式管理本地 Antigravity 会话：创建新会话、列出会话、读取会话元数据与运行状态，以及重命名、归档、置顶、星标、打标签、分组和删除会话。",
       "Your own OAuth client": "自定义 OAuth 客户端"
     },
     "patterns": [
@@ -7938,7 +7942,7 @@
   var AUTO_ENABLED_STORAGE_KEY = 'agy_remote_zh_auto_enabled';
   var MAX_AUTO_DICT_ENTRIES = 2000;
   var AUTO_BATCH_SIZE = 10;
-  var AUTO_BATCH_MAX_CHARS = 900;
+  var AUTO_BATCH_MAX_CHARS = 1600;
   var AUTO_DEBOUNCE_MS = 260;
   var AUTO_PACE_MS = 250;
   var AUTO_BOOT_DELAY_MS = 2500;
@@ -7950,7 +7954,7 @@
 
   function isAutoTranslatableText(raw) {
     var text = normalizeAutoKey(raw);
-    if (!text || text.length < 2 || text.length > 240) return false;
+    if (!text || text.length < 2 || text.length > 800) return false;
     if (/[\u4e00-\u9fa5]/.test(text)) return false;
     if (!/[a-zA-Z]{2,}/.test(text)) return false;
     // 跳过 URL、路径、邮箱、UUID、哈希、版本号、时间戳

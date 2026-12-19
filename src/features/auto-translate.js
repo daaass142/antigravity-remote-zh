@@ -3,7 +3,7 @@ var AUTO_DICT_STORAGE_KEY = 'agy_remote_zh_auto_dict_v2';
 var AUTO_ENABLED_STORAGE_KEY = 'agy_remote_zh_auto_enabled';
 var MAX_AUTO_DICT_ENTRIES = 2000;
 var AUTO_BATCH_SIZE = 10;
-var AUTO_BATCH_MAX_CHARS = 900;
+var AUTO_BATCH_MAX_CHARS = 1600;
 var AUTO_DEBOUNCE_MS = 260;
 var AUTO_PACE_MS = 250;
 var AUTO_BOOT_DELAY_MS = 2500;
@@ -15,7 +15,7 @@ function normalizeAutoKey(raw) {
 
 function isAutoTranslatableText(raw) {
   var text = normalizeAutoKey(raw);
-  if (!text || text.length < 2 || text.length > 240) return false;
+  if (!text || text.length < 2 || text.length > 800) return false;
   if (/[\u4e00-\u9fa5]/.test(text)) return false;
   if (!/[a-zA-Z]{2,}/.test(text)) return false;
   // 跳过 URL、路径、邮箱、UUID、哈希、版本号、时间戳
