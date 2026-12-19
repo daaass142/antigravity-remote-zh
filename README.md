@@ -11,7 +11,7 @@ https://raw.githubusercontent.com/daaass142/antigravity-remote-zh/main/dist/anti
 ## 功能
 
 - **界面汉化**：覆盖桌面端、移动端及 `antigravity.static.usercontent.goog` 沙箱 `iframe`，支持在油猴菜单中开关。
-- **Git 分支展示与复制**：从前端 Redux 状态读取当前会话分支，在模型选择器右侧显示分支名和 `ahead/behind`；点击弹出分支列表（当前分支置顶，分支较多时默认展示前 20 个并支持关键词搜索全部分支），点击任意分支复制到剪贴板，非 Git 对话自动隐藏。
+- **Git 分支展示与复制**：从前端 Redux 状态读取当前会话分支，在模型选择器右侧显示分支名和 `ahead/behind`；单击直接复制当前分支名，双击弹出分支列表（当前分支与主干优先，支持在数百个分支中关键词搜索并点击/回车复制），非 Git 对话自动隐藏。
 - **菜单描述换行**：取消斜杠命令等菜单描述的单行省略截断，改为自动换行。
 - **隐藏下载按钮**：隐藏左下角 `Download Desktop App` 入口。
 - **降低监听开销**：用 `takeRecords()` 替代周期性重建 Observer，移除 `class` 监听与 `pointerenter` 触发，跳过流式 Markdown 正文区域。

@@ -8418,6 +8418,8 @@
     'dev': 4
   };
   var MAX_INITIAL_BRANCHES = 20;
+  var MAX_FILTERED_BRANCHES = 50;
+  var CLICK_DEBOUNCE_MS = 230;
   var MAX_VCS_RETRY_PER_KEY = 2;
 
   // 与前端 vcsWorkspaceState 的复合键格式保持一致
@@ -8704,9 +8706,10 @@
     return unique;
   }
 
-  function filterAndCapBranches(sortedBranches, query, maxInitial) {
+  function filterAndCapBranches(sortedBranches, query, maxInitial, maxFiltered) {
     var all = Array.isArray(sortedBranches) ? sortedBranches : [];
     var limit = typeof maxInitial === 'number' && maxInitial > 0 ? maxInitial : MAX_INITIAL_BRANCHES;
+    var filterLimit = typeof maxFiltered === 'number' && maxFiltered > 0 ? maxFiltered : MAX_FILTERED_BRANCHES;
     var rawQuery = typeof query === 'string' ? query.trim().toLowerCase() : '';
 
     if (!rawQuery) {
@@ -8735,11 +8738,12 @@
       if (ok) matched.push(branch);
     }
 
+    var filterCapped = matched.length > filterLimit;
     return {
-      items: matched,
+      items: filterCapped ? matched.slice(0, filterLimit) : matched,
       total: all.length,
       matchedCount: matched.length,
-      capped: false,
+      capped: filterCapped,
       isFiltered: true
     };
   }
@@ -9107,8 +9111,10 @@
         }
       }
 
-      if (res.isFiltered) {
-        footerEl.textContent = '匹配 ' + res.matchedCount + ' / ' + res.total + ' 个分支（点击复制分支名）';
+      if (res.isFiltered && res.capped) {
+        footerEl.textContent = '匹配 ' + res.matchedCount + ' / ' + res.total + ' 个分支，仅显示前 ' + res.items.length + ' 个，请继续输入缩小范围';
+      } else if (res.isFiltered) {
+        footerEl.textContent = '匹配 ' + res.matchedCount + ' / ' + res.total + ' 个分支（点击或按回车复制）';
       } else if (res.capped) {
         footerEl.textContent = '共 ' + res.total + ' 个分支，已显示前 ' + res.items.length + ' 个，输入关键词搜索更多';
       } else {
@@ -9175,15 +9181,27 @@
       searchInput.setAttribute('autocomplete', 'off');
       searchInput.setAttribute('spellcheck', 'false');
       searchInput.className = 'w-full h-7 px-2.5 rounded-md text-xs bg-secondary/60 text-foreground placeholder:text-muted-foreground border border-border/60 outline-none focus:border-ring';
+      var searchDebounceTimer = null;
       searchInput.addEventListener('input', function () {
         popoverQuery = searchInput.value || '';
-        renderPopoverRows();
+        if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
+        searchDebounceTimer = setTimeout(function () {
+          searchDebounceTimer = null;
+          renderPopoverRows();
+        }, 40);
       });
       searchInput.addEventListener('keydown', function (ev) {
         if (ev.key === 'Escape') {
           ev.preventDefault();
           ev.stopPropagation();
           closeBranchPopover(true);
+        } else if (ev.key === 'Enter') {
+          var firstOption = popover.querySelector('[data-branch-option]');
+          if (firstOption) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            firstOption.click();
+          }
         }
       });
       searchWrap.appendChild(searchInput);
@@ -9255,9 +9273,35 @@
         delta.className = 'shrink-0 text-[11px] opacity-70 tabular-nums';
         existing.appendChild(delta);
 
+        // 单击防抖复制当前分支，双击取消单击定时器并展开全量分支搜索浮层
         existing.addEventListener('click', function (ev) {
           ev.preventDefault();
           ev.stopPropagation();
+          if (existing._agyClickTimer) clearTimeout(existing._agyClickTimer);
+          existing._agyClickTimer = setTimeout(function () {
+            existing._agyClickTimer = null;
+            var b = existing.getAttribute('data-branch-name') || '';
+            if (!b) return;
+            copyTextToClipboard(b);
+            var lbl = existing.querySelector('[data-agy-branch-label]');
+            if (lbl) {
+              if (existing._agyCopyTimer) clearTimeout(existing._agyCopyTimer);
+              lbl.textContent = '已复制';
+              existing._agyCopyTimer = setTimeout(function () {
+                existing._agyCopyTimer = null;
+                lbl.textContent = existing.getAttribute('data-branch-name') || b;
+              }, 1000);
+            }
+          }, CLICK_DEBOUNCE_MS);
+        });
+
+        existing.addEventListener('dblclick', function (ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (existing._agyClickTimer) {
+            clearTimeout(existing._agyClickTimer);
+            existing._agyClickTimer = null;
+          }
           openBranchPopover(existing);
         });
       }
@@ -9325,7 +9369,7 @@
         badge.setAttribute('data-workspace-uri', info.workspaceUri || workspaceUri || '');
 
         var lbl = badge.querySelector('[data-agy-branch-label]');
-        if (lbl && lbl.textContent !== info.branch) {
+        if (lbl && !badge._agyCopyTimer && lbl.textContent !== info.branch) {
           lbl.textContent = info.branch;
         }
 
@@ -9344,7 +9388,7 @@
         if (folder) tipParts.push('工作区: ' + folder);
         if (info.upstream) tipParts.push('上游: ' + info.upstream);
         if (deltaText) tipParts.push('同步状态: ' + deltaText);
-        tipParts.push('（点击查看分支列表）');
+        tipParts.push('（单击复制当前分支，双击展开全部并搜索）');
         var tip = tipParts.join('\n');
         if (badge.getAttribute('title') !== tip) {
           badge.setAttribute('title', tip);

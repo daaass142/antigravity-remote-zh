@@ -195,6 +195,22 @@ test('5. branch discovery, smart sorting, capping, and search filtering unit tes
   const noMatch = filterAndCapBranches(sortedMany, 'nonexistent-xyz', 20);
   assert.deepEqual(noMatch.items, []);
   assert.equal(noMatch.matchedCount, 0);
+
+  // 数百个分支时搜索结果也受渲染上限保护，避免单字母触发大量 DOM 节点
+  const hundreds = ['main', 'master'];
+  for (let i = 1; i <= 350; i++) {
+    hundreds.push(`feat/branch-${String(i).padStart(3, '0')}`);
+  }
+  const broadSearch = filterAndCapBranches(sortBranches(hundreds, 'main'), 'feat', 20, 50);
+  assert.equal(broadSearch.total, 352);
+  assert.equal(broadSearch.matchedCount, 350);
+  assert.equal(broadSearch.items.length, 50);
+  assert.equal(broadSearch.capped, true);
+  assert.equal(broadSearch.isFiltered, true);
+
+  const exactSearch = filterAndCapBranches(sortBranches(hundreds, 'main'), 'branch-349', 20, 50);
+  assert.deepEqual(exactSearch.items, ['feat/branch-349']);
+  assert.equal(exactSearch.capped, false);
 });
 
 test('6. worktree branch resolution, newConvoWorkspace, and VCS subscription transition', () => {
