@@ -7,7 +7,8 @@ var PRIMARY_BRANCH_PRIORITY = {
 };
 var MAX_INITIAL_BRANCHES = 20;
 var MAX_FILTERED_BRANCHES = 50;
-var CLICK_DEBOUNCE_MS = 230;
+var CLICK_DEBOUNCE_MS = 260;
+var REPO_BRANCHES_CACHE_TTL_MS = 20000;
 var MAX_VCS_RETRY_PER_KEY = 2;
 
 // 与前端 vcsWorkspaceState 的复合键格式保持一致
@@ -453,6 +454,56 @@ function initBranchIndicator(root) {
   var popoverCloseTimer = null;
   var popoverQuery = '';
   var popoverContext = null;
+  var fetchedBranchesCache = new Map(); // normalizedUri -> { branches: string[], ts: number }
+
+  // 从组件所在 Fiber 树向上查找会话级 getRepoInfos 客户端，以拉取仓库全量分支
+  function findGetRepoInfos(anchorEl) {
+    var start = anchorEl || document.querySelector('[data-testid="model-selector-trigger"]');
+    if (!start) return null;
+    var el = start;
+    while (el) {
+      var keys;
+      try { keys = Object.keys(el); } catch (_) { keys = null; }
+      if (keys) {
+        for (var k = 0; k < keys.length; k++) {
+          if (keys[k].indexOf('__reactFiber') === 0) {
+            var fiber = el[keys[k]];
+            var guard = 0;
+            while (fiber && guard++ < 600) {
+              var props = fiber.memoizedProps;
+              if (props && props.value && typeof props.value.getRepoInfos === 'function') {
+                return props.value.getRepoInfos;
+              }
+              fiber = fiber.return;
+            }
+          }
+        }
+      }
+      el = el.parentElement;
+    }
+    return null;
+  }
+
+  function extractBranchesFromRepoResponse(res) {
+    var out = [];
+    if (!res || !Array.isArray(res.repos)) return out;
+    for (var i = 0; i < res.repos.length; i++) {
+      var repo = res.repos[i];
+      if (!repo) continue;
+      if (Array.isArray(repo.branches)) {
+        for (var b = 0; b < repo.branches.length; b++) {
+          var br = repo.branches[b];
+          var name = typeof br === 'string' ? br : (br && br.name);
+          if (name && typeof name === 'string') out.push(name);
+        }
+      }
+      if (repo.branchWorktrees && typeof repo.branchWorktrees === 'object') {
+        var wtKeys = Object.keys(repo.branchWorktrees);
+        for (var w = 0; w < wtKeys.length; w++) out.push(wtKeys[w]);
+      }
+    }
+    return out;
+  }
 
   function findReduxStore() {
     if (cachedStore && typeof cachedStore.getState === 'function') return cachedStore;
@@ -634,7 +685,10 @@ function initBranchIndicator(root) {
 
     if (res.items.length === 0) {
       var empty = document.createElement('div');
-      empty.className = 'px-3 py-4 text-center text-xs text-muted-foreground';
+      empty.style.padding = '16px 12px';
+      empty.style.textAlign = 'center';
+      empty.style.fontSize = '12px';
+      empty.style.color = 'var(--muted-foreground, #71717a)';
       empty.textContent = '未找到匹配的分支';
       listEl.appendChild(empty);
     } else {
@@ -646,36 +700,58 @@ function initBranchIndicator(root) {
           row.setAttribute('role', 'option');
           row.setAttribute('aria-selected', isCurrent ? 'true' : 'false');
           row.setAttribute('data-branch-option', branchName);
-          row.className = 'w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs transition-colors cursor-pointer outline-none hover:bg-secondary/80 focus:bg-secondary/80' +
-            (isCurrent ? ' bg-secondary/50 text-foreground font-medium' : ' text-popover-foreground');
 
           var leftWrap = document.createElement('span');
-          leftWrap.className = 'flex items-center gap-1.5 min-w-0 flex-1';
+          leftWrap.style.display = 'flex';
+          leftWrap.style.alignItems = 'center';
+          leftWrap.style.gap = '6px';
+          leftWrap.style.minWidth = '0';
+          leftWrap.style.flex = '1 1 auto';
 
           var dot = document.createElement('span');
-          dot.className = 'inline-block w-1.5 h-1.5 rounded-full shrink-0 ' + (isCurrent ? 'bg-emerald-500' : 'bg-muted-foreground/35');
+          dot.style.display = 'inline-block';
+          dot.style.width = '6px';
+          dot.style.height = '6px';
+          dot.style.borderRadius = '9999px';
+          dot.style.flexShrink = '0';
+          dot.style.backgroundColor = isCurrent ? '#10b981' : 'var(--muted-foreground, #71717a)';
+          dot.style.opacity = isCurrent ? '1' : '0.4';
           leftWrap.appendChild(dot);
 
           var nameSpan = document.createElement('span');
-          nameSpan.className = 'truncate font-mono';
+          nameSpan.style.overflow = 'hidden';
+          nameSpan.style.textOverflow = 'ellipsis';
+          nameSpan.style.whiteSpace = 'nowrap';
+          nameSpan.style.fontFamily = 'ui-monospace, SFMono-Regular, Menlo, monospace';
           nameSpan.textContent = branchName;
           nameSpan.title = branchName;
           leftWrap.appendChild(nameSpan);
           row.appendChild(leftWrap);
 
           var rightWrap = document.createElement('span');
-          rightWrap.className = 'flex items-center gap-1 shrink-0';
+          rightWrap.style.display = 'flex';
+          rightWrap.style.alignItems = 'center';
+          rightWrap.style.gap = '4px';
+          rightWrap.style.flexShrink = '0';
 
           if (isCurrent) {
             var currentTag = document.createElement('span');
-            currentTag.className = 'px-1.5 py-0.5 rounded text-[10px] leading-none bg-emerald-500/15 text-emerald-500 font-medium';
+            currentTag.style.padding = '2px 6px';
+            currentTag.style.borderRadius = '4px';
+            currentTag.style.fontSize = '10px';
+            currentTag.style.lineHeight = '1';
+            currentTag.style.backgroundColor = 'rgba(16, 185, 129, 0.16)';
+            currentTag.style.color = '#10b981';
+            currentTag.style.fontWeight = '500';
             currentTag.textContent = '当前';
             rightWrap.appendChild(currentTag);
           }
 
           var copyHint = document.createElement('span');
           copyHint.setAttribute('data-agy-copy-feedback', '1');
-          copyHint.className = 'text-[10px] text-emerald-500 font-medium';
+          copyHint.style.fontSize = '10px';
+          copyHint.style.color = '#10b981';
+          copyHint.style.fontWeight = '500';
           copyHint.style.display = 'none';
           copyHint.textContent = '已复制';
           rightWrap.appendChild(copyHint);
@@ -691,12 +767,17 @@ function initBranchIndicator(root) {
             popoverCloseTimer = setTimeout(function () {
               popoverCloseTimer = null;
               closeBranchPopover(false);
-            }, 850);
+            }, 800);
           });
 
           listEl.appendChild(row);
         })(res.items[i]);
       }
+    }
+
+    var countBadge = activePopover.querySelector('[data-agy-branch-count]');
+    if (countBadge) {
+      countBadge.textContent = popoverContext.loading ? (res.total + ' 个 · 同步中') : (res.total + ' 个');
     }
 
     if (res.isFiltered && res.capped) {
@@ -724,13 +805,20 @@ function initBranchIndicator(root) {
     var currentBranch = badge.getAttribute('data-branch-name') || '';
 
     var rawBranches = collectWorkspaceBranches(state, cascadeId, workspaceUri);
+    var cacheKey = normalizePathOrUri(workspaceUri);
+    var cached = cacheKey ? fetchedBranchesCache.get(cacheKey) : null;
+    if (cached && Array.isArray(cached.branches)) {
+      rawBranches = rawBranches.concat(cached.branches);
+    }
     var sortedBranches = sortBranches(rawBranches, currentBranch);
+    var needFetch = !!(workspaceUri && (!cached || (Date.now() - cached.ts > REPO_BRANCHES_CACHE_TTL_MS)));
 
     popoverContext = {
       cascadeId: cascadeId,
       workspaceUri: workspaceUri,
       currentBranch: currentBranch,
-      branches: sortedBranches
+      branches: sortedBranches,
+      loading: false
     };
     popoverQuery = '';
     activeBadge = badge;
@@ -741,26 +829,30 @@ function initBranchIndicator(root) {
     popover.setAttribute('role', 'listbox');
     popover.setAttribute('aria-label', 'Git 分支列表');
     popover.setAttribute('translate', 'no');
-    popover.className = 'notranslate fixed flex flex-col bg-popover text-popover-foreground border border-border rounded-xl shadow-xl overflow-hidden select-none';
-    popover.style.zIndex = '2147483000';
-    popover.style.boxShadow = '0 10px 30px rgba(0, 0, 0, 0.35)';
+    popover.className = 'notranslate';
 
     var header = document.createElement('div');
-    header.className = 'flex items-center justify-between gap-2 px-3 py-2 border-b border-border/60 text-xs';
+    header.setAttribute('data-agy-branch-header', '1');
     var titleEl = document.createElement('span');
-    titleEl.className = 'font-medium text-foreground truncate';
+    titleEl.style.fontWeight = '500';
+    titleEl.style.overflow = 'hidden';
+    titleEl.style.textOverflow = 'ellipsis';
+    titleEl.style.whiteSpace = 'nowrap';
     var folder = formatWorkspaceFolder(workspaceUri);
     titleEl.textContent = folder ? ('分支 · ' + folder) : '分支列表';
     header.appendChild(titleEl);
 
     var countBadge = document.createElement('span');
-    countBadge.className = 'shrink-0 text-[11px] text-muted-foreground tabular-nums';
+    countBadge.setAttribute('data-agy-branch-count', '1');
+    countBadge.style.flexShrink = '0';
+    countBadge.style.fontSize = '11px';
+    countBadge.style.color = 'var(--muted-foreground, #71717a)';
     countBadge.textContent = sortedBranches.length + ' 个';
     header.appendChild(countBadge);
     popover.appendChild(header);
 
     var searchWrap = document.createElement('div');
-    searchWrap.className = 'px-2.5 py-2 border-b border-border/50';
+    searchWrap.setAttribute('data-agy-branch-search-wrap', '1');
     var searchInput = document.createElement('input');
     searchInput.type = 'text';
     searchInput.setAttribute('data-agy-branch-search', '1');
@@ -768,7 +860,6 @@ function initBranchIndicator(root) {
     searchInput.setAttribute('aria-label', '搜索分支');
     searchInput.setAttribute('autocomplete', 'off');
     searchInput.setAttribute('spellcheck', 'false');
-    searchInput.className = 'w-full h-7 px-2.5 rounded-md text-xs bg-secondary/60 text-foreground placeholder:text-muted-foreground border border-border/60 outline-none focus:border-ring';
     var searchDebounceTimer = null;
     searchInput.addEventListener('input', function () {
       popoverQuery = searchInput.value || '';
@@ -797,17 +888,42 @@ function initBranchIndicator(root) {
 
     var listEl = document.createElement('div');
     listEl.setAttribute('data-agy-branch-list', '1');
-    listEl.className = 'flex-1 overflow-y-auto p-1.5 space-y-0.5';
-    listEl.style.maxHeight = '260px';
     popover.appendChild(listEl);
 
     var footerEl = document.createElement('div');
     footerEl.setAttribute('data-agy-branch-footer', '1');
-    footerEl.className = 'px-3 py-1.5 border-t border-border/50 text-[11px] text-muted-foreground leading-snug';
     popover.appendChild(footerEl);
 
     document.body.appendChild(popover);
     activePopover = popover;
+
+    if (needFetch) {
+      var getRepoInfos = findGetRepoInfos(badge);
+      if (typeof getRepoInfos === 'function') {
+        popoverContext.loading = true;
+        try {
+          Promise.resolve(getRepoInfos({ repoUris: [workspaceUri] })).then(function (resp) {
+            var fetched = extractBranchesFromRepoResponse(resp);
+            if (cacheKey) {
+              fetchedBranchesCache.set(cacheKey, { branches: fetched, ts: Date.now() });
+            }
+            if (activePopover === popover && popoverContext) {
+              popoverContext.loading = false;
+              popoverContext.branches = sortBranches(popoverContext.branches.concat(fetched), popoverContext.currentBranch);
+              renderPopoverRows();
+            }
+          }, function () {
+            if (activePopover === popover && popoverContext) {
+              popoverContext.loading = false;
+              renderPopoverRows();
+            }
+          });
+        } catch (_) {
+          popoverContext.loading = false;
+        }
+      }
+    }
+
     renderPopoverRows();
     positionActivePopover();
 
@@ -861,10 +977,21 @@ function initBranchIndicator(root) {
       delta.className = 'shrink-0 text-[11px] opacity-70 tabular-nums';
       existing.appendChild(delta);
 
-      // 单击防抖复制当前分支，双击取消单击定时器并展开全量分支搜索浮层
+      // 单击复制当前分支（仅 detail === 1），双击取消单击定时器并展开全量分支搜索浮层
       existing.addEventListener('click', function (ev) {
         ev.preventDefault();
         ev.stopPropagation();
+        if (ev.detail >= 2) {
+          if (existing._agyClickTimer) {
+            clearTimeout(existing._agyClickTimer);
+            existing._agyClickTimer = null;
+          }
+          return;
+        }
+        if (activePopover && activeBadge === existing) {
+          closeBranchPopover(false);
+          return;
+        }
         if (existing._agyClickTimer) clearTimeout(existing._agyClickTimer);
         existing._agyClickTimer = setTimeout(function () {
           existing._agyClickTimer = null;
