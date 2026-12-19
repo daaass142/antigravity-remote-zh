@@ -64,7 +64,7 @@ test('3. compiled UserScript has valid metadata, features, and v2.3.0 performanc
 
   assert.ok(script.startsWith('// ==UserScript==\n'), 'Must start with // ==UserScript==');
   assert.ok(script.includes('// ==/UserScript=='), 'Must contain // ==/UserScript==');
-  assert.match(script, /\/\/ @version\s+2\.5\.0/);
+  assert.match(script, /\/\/ @version\s+2\.5\.1/);
   assert.match(script, /\/\/ @grant\s+GM_xmlhttpRequest/);
   assert.match(script, /\/\/ @connect\s+translate\.googleapis\.com/);
   assert.match(script, /\/\/ @license\s+MIT/);
@@ -355,6 +355,13 @@ test('7. auto-translate filter, Google response parser, batching and persistence
   assert.equal(isAutoTranslatableText('Gemini Neon Medium'), false);
   assert.equal(isAutoTranslatableText('Ctrl+Shift+P'), false);
   assert.equal(isAutoTranslatableText('v2.5.0'), false);
+  // 斜杠命令名（纯小写单词）绝对不能进入自动翻译
+  assert.equal(isAutoTranslatableText('schedule'), false);
+  assert.equal(isAutoTranslatableText('plan'), false);
+  assert.equal(isAutoTranslatableText('goal'), false);
+  assert.equal(isAutoTranslatableText('swarm'), false);
+  assert.equal(isAutoTranslatableText('compact'), false);
+  assert.equal(isAutoTranslatableText('btw'), false);
 
   const url = buildGoogleTranslateUrl('Hello World', 'en', 'zh-CN');
   assert.ok(url.startsWith('https://translate.googleapis.com/translate_a/single?client=gtx'));
@@ -368,6 +375,7 @@ test('7. auto-translate filter, Google response parser, batching and persistence
   const translator = createAutoTranslator({
     exactDict,
     translationCache: cache,
+    bootDelayMs: 0,
     loadDict: () => Promise.resolve({ 'Cached Label': '已缓存标签' }),
     saveDict: (d) => { savedDict = { ...d }; },
     requestJson: async (reqUrl) => {

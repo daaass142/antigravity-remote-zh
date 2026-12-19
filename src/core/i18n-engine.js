@@ -292,6 +292,7 @@ function startI18nRuntime(root) {
     'plugin-detail-footer-version': 1,
     'plugin-hook-list': 1,
     'plugin-suggested-prompt-row': 1,
+    'menu-option-label': 1,
     'agy-branch-badge': 1,
     'agy-branch-popover': 1
   };
@@ -1079,10 +1080,15 @@ function startI18nRuntime(root) {
   }
 
   if (doc) {
+    var bootObserver = function () {
+      setTimeout(function () {
+        try { startObserver(); } catch (_) {}
+      }, 0);
+    };
     if (doc.readyState === 'loading') {
-      doc.addEventListener('DOMContentLoaded', startObserver);
+      doc.addEventListener('DOMContentLoaded', bootObserver);
     } else {
-      startObserver();
+      bootObserver();
     }
   }
 

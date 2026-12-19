@@ -1,11 +1,12 @@
 // 词典未命中时调用 Google 公开翻译接口自动补全并本地持久化缓存
-var AUTO_DICT_STORAGE_KEY = 'agy_remote_zh_auto_dict_v1';
+var AUTO_DICT_STORAGE_KEY = 'agy_remote_zh_auto_dict_v2';
 var AUTO_ENABLED_STORAGE_KEY = 'agy_remote_zh_auto_enabled';
 var MAX_AUTO_DICT_ENTRIES = 2000;
 var AUTO_BATCH_SIZE = 10;
 var AUTO_BATCH_MAX_CHARS = 900;
 var AUTO_DEBOUNCE_MS = 260;
 var AUTO_PACE_MS = 250;
+var AUTO_BOOT_DELAY_MS = 2500;
 
 function normalizeAutoKey(raw) {
   if (!raw || typeof raw !== 'string') return '';
@@ -29,8 +30,9 @@ function isAutoTranslatableText(raw) {
   if (/^--?[a-zA-Z0-9][\w-]*$/.test(text)) return false;
   // 跳过常见模型名
   if (/^(?:Gemini|Claude|GPT|OpenAI|Anthropic|Llama|Qwen|DeepSeek|o[134])\b/i.test(text) && text.length < 48) return false;
-  // 跳过单个代码标识符、文件名、snake_case、camelCase、kebab-case
+  // 跳过单个代码标识符、纯小写斜杠命令名、文件名、snake_case、camelCase、kebab-case
   if (text.indexOf(' ') === -1) {
+    if (/^[a-z][a-z0-9_-]*$/.test(text)) return false;
     if (/[_\/\\:@#$%^&*=<>{}\[\]|~`]/.test(text)) return false;
     if (/^[a-z0-9-]+\.[a-z0-9]{1,8}$/i.test(text)) return false;
     if (/[a-z][A-Z]/.test(text)) return false;
@@ -110,7 +112,9 @@ function createAutoTranslator(options) {
   var requestJson = typeof opts.requestJson === 'function' ? opts.requestJson : defaultGoogleRequest;
   var loadDict = typeof opts.loadDict === 'function' ? opts.loadDict : defaultLoadAutoDict;
   var saveDict = typeof opts.saveDict === 'function' ? opts.saveDict : defaultSaveAutoDict;
+  var bootDelayMs = typeof opts.bootDelayMs === 'number' ? opts.bootDelayMs : AUTO_BOOT_DELAY_MS;
   var enabled = opts.enabled !== false;
+  var bootReadyAt = bootDelayMs > 0 ? (Date.now() + bootDelayMs) : 0;
 
   var autoDict = Object.create(null);
   var pendingKeys = [];
@@ -308,10 +312,15 @@ function createAutoTranslator(options) {
 
   function schedulePump() {
     if (flushTimer || running) return;
+    var waitMs = AUTO_DEBOUNCE_MS;
+    if (bootReadyAt) {
+      var remain = bootReadyAt - Date.now();
+      if (remain > waitMs) waitMs = remain;
+    }
     flushTimer = setTimeout(function () {
       flushTimer = null;
       pumpQueue();
-    }, AUTO_DEBOUNCE_MS);
+    }, waitMs);
   }
 
   function enqueue(rawText, node, attr) {

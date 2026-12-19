@@ -139,8 +139,8 @@ function bootstrapAntigravityZh(i18nData) {
     registerVisibilityRescan();
   }
 
-  injectUiEnhancementStyles();
-  initBranchIndicator(g);
+  try { injectUiEnhancementStyles(); } catch (_) {}
+  try { initBranchIndicator(g); } catch (_) {}
 
   try {
     if (typeof GM_getValue === 'function') {
