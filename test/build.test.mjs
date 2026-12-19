@@ -64,7 +64,7 @@ test('3. compiled UserScript has valid metadata, features, and v2.3.0 performanc
 
   assert.ok(script.startsWith('// ==UserScript==\n'), 'Must start with // ==UserScript==');
   assert.ok(script.includes('// ==/UserScript=='), 'Must contain // ==/UserScript==');
-  assert.match(script, /\/\/ @version\s+2\.5\.3/);
+  assert.match(script, /\/\/ @version\s+2\.5\.4/);
   assert.match(script, /\/\/ @grant\s+GM_xmlhttpRequest/);
   assert.match(script, /\/\/ @connect\s+translate\.googleapis\.com/);
   assert.match(script, /\/\/ @license\s+MIT/);

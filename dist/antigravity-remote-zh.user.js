@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Antigravity 远程控制网页全量汉化 (Remote Control 中文)
 // @namespace    https://antigravity.google/
-// @version      2.5.3
+// @version      2.5.4
 // @description  为 Google Antigravity Remote Control 手机端与桌面端网页界面（含 antigravity.static.usercontent.goog 沙箱 iframe）提供全量中文本地化、Google 翻译自动补全本地词典、模型右侧 Git 分支展示与搜索复制、菜单描述自动换行及界面精简优化；兼容 iOS Safari（拦截 100 / Userscripts / Stay）与 Tampermonkey。
 // @author       antigravity-zh-auto
 // @license      MIT
@@ -6393,6 +6393,25 @@
       "Turn on Memory to manage saved memories.": "开启“记忆”功能以管理已保存的记忆。",
       "VS Code keyboard shortcuts": "VS Code 键盘快捷键",
       "Your sign-in page was opened in a new browser tab. If your browser blocked the popup, open it directly below.": "登录页面已在新标签页打开；如果被浏览器拦截，请点击下方直接打开。",
+      "Add shortcut for": "为以下操作添加快捷键：",
+      "All active Antigravity shortcuts and user keybinding overrides are managed directly by VS Code.": "当前所有 Antigravity 快捷键和自定义按键覆盖均由 VS Code 直接管理。",
+      "Appearance settings loaded": "外观设置已加载",
+      "Conflict: also assigned to": "快捷键冲突：已分配给",
+      "Environments settings loaded": "环境设置已加载",
+      "General settings loaded": "通用设置已加载",
+      "Give Feedback settings loaded": "反馈设置已加载",
+      "Keyboard Shortcuts settings loaded": "键盘快捷键设置已加载",
+      "Manage your keybinding scheme and customize shortcuts in VS Code.": "管理快捷键方案并在 VS Code 中自定义快捷键。",
+      "Models & Usage settings loaded": "模型与用量设置已加载",
+      "Permissions settings loaded": "权限设置已加载",
+      "Recording shortcut for": "正在录制快捷键：",
+      "Remove shortcut": "移除快捷键",
+      "Resolve / Return to Inbox": "解决 / 退回收件箱",
+      "Search Settings": "搜索设置",
+      "Shortcut": "快捷键",
+      "Side Question Selection": "对选中内容发起旁路提问",
+      "This shortcut is reserved by browser tabs and may not trigger in Web mode. It works in the Desktop Hub or installed PWA.": "此快捷键已被浏览器标签页占用，网页模式下可能无法触发，在桌面端或已安装的 PWA 中可正常使用。",
+      "Voice settings loaded": "语音设置已加载",
       "Send feedback or report a problem.": "发送反馈或报告问题。",
       "Your own OAuth client": "自定义 OAuth 客户端"
     },
