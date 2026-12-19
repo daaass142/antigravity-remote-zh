@@ -273,6 +273,30 @@ test('6. worktree branch resolution, newConvoWorkspace, and VCS subscription tra
   assert.equal(wtInfo.branch, 'feat/wt');
   assert.equal(wtInfo.workspaceUri, worktreeUri);
 
+  // 新建子分支/worktree 仍在创建中且尚未拿到子分支信息时，不回退闪现主仓 main
+  const pendingSubBranchState = {
+    newConvoWorkspace: {
+      workspaceUrisByCascadeId: { 'conv-new-sub': [mainRepoUri] },
+      convosWithPendingCreationEnvs: { 'conv-new-sub': 'copy' }
+    },
+    vcsWorkspaceState: { byWorkspaceUri: {} },
+    repoInfoApi: wtState.repoInfoApi
+  };
+  assert.equal(resolveBranchInfo(pendingSubBranchState, 'conv-new-sub', mainRepoUri), null);
+
+  // 刚切到新 worktree 路径但 branchWorktrees 和 vcsWorkspaceState 尚未更新时，也不闪现主仓 main
+  const freshWtState = {
+    newConvoWorkspace: { workspaceUrisByCascadeId: {} },
+    vcsWorkspaceState: { byWorkspaceUri: {} },
+    repoInfoApi: wtState.repoInfoApi
+  };
+  assert.equal(resolveBranchInfo(freshWtState, 'conv-new-sub', 'file:///workspace/demo/worktrees/sub-new'), null);
+
+  // 非 pending 且就是主仓根路径时，正常回退到主仓 currentBranch
+  const mainCheckoutInfo = resolveBranchInfo(freshWtState, 'conv-main', mainRepoUri);
+  assert.ok(mainCheckoutInfo);
+  assert.equal(mainCheckoutInfo.branch, 'main');
+
   // worktree 弹窗也能收集到主仓全部历史分支
   const wtBranches = collectWorkspaceBranches(wtState, cascadeId, worktreeUri);
   assert.ok(wtBranches.includes('feat/wt'));

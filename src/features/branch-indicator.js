@@ -172,7 +172,8 @@ function resolveBranchInfo(state, cascadeId, workspaceUri) {
     }
   }
 
-  // 回退：优先匹配 repoInfoApi 中的 worktree 分支，其次主仓库 currentBranch
+  // 回退：优先匹配 repoInfoApi 中的 worktree 分支；
+  // 仅当环境不在创建中且 workspaceUri 就是主仓根路径时，才允许回退到主仓 currentBranch，避免新建子分支时先闪主分支
   if (resolvedUri) {
     var repoMatches = findMatchingRepoEntries(state, resolvedUri);
     for (var i = 0; i < repoMatches.length; i++) {
@@ -186,16 +187,20 @@ function resolveBranchInfo(state, cascadeId, workspaceUri) {
         };
       }
     }
-    for (var j = 0; j < repoMatches.length; j++) {
-      var repo = repoMatches[j].repo;
-      if (repo && repo.currentBranch) {
-        return {
-          branch: String(repo.currentBranch).trim(),
-          ahead: 0,
-          behind: 0,
-          upstream: '',
-          workspaceUri: resolvedUri
-        };
+    if (!isConversationEnvPending(state, cascadeId)) {
+      var normResolved = normalizePathOrUri(resolvedUri);
+      for (var j = 0; j < repoMatches.length; j++) {
+        var repo = repoMatches[j].repo;
+        var normRepoRoot = normalizePathOrUri(repo && repo.repoUri);
+        if (repo && repo.currentBranch && normRepoRoot && normResolved === normRepoRoot) {
+          return {
+            branch: String(repo.currentBranch).trim(),
+            ahead: 0,
+            behind: 0,
+            upstream: '',
+            workspaceUri: resolvedUri
+          };
+        }
       }
     }
   }
