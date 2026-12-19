@@ -1,0 +1,287 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT_DIR = path.resolve(__dirname, '..');
+const require = createRequire(import.meta.url);
+
+const exactPath = path.join(ROOT_DIR, 'src/i18n/exact.json');
+const patternsPath = path.join(ROOT_DIR, 'src/i18n/patterns.json');
+const distPath = path.join(ROOT_DIR, 'dist/antigravity-remote-zh.user.js');
+
+test('1. i18n JSON dictionaries parse cleanly and all regex patterns compile', () => {
+  const exact = JSON.parse(fs.readFileSync(exactPath, 'utf8'));
+  const patterns = JSON.parse(fs.readFileSync(patternsPath, 'utf8'));
+
+  assert.equal(typeof exact, 'object');
+  assert.ok(!Array.isArray(exact));
+  const exactKeys = Object.keys(exact);
+  assert.ok(exactKeys.length >= 5000, `Expected >= 5000 exact entries, got ${exactKeys.length}`);
+  for (const key of exactKeys) {
+    assert.equal(typeof exact[key], 'string', `Exact value for "${key}" must be a string`);
+  }
+
+  assert.ok(Array.isArray(patterns));
+  assert.ok(patterns.length >= 400, `Expected >= 400 patterns, got ${patterns.length}`);
+  for (let i = 0; i < patterns.length; i++) {
+    const entry = patterns[i];
+    assert.equal(typeof entry.regex, 'string', `patterns[${i}].regex must be a string`);
+    assert.equal(typeof entry.replacement, 'string', `patterns[${i}].replacement must be a string`);
+    assert.doesNotThrow(() => new RegExp(entry.regex), `patterns[${i}].regex failed to compile: ${entry.regex}`);
+  }
+});
+
+test('2. build script succeeds and dist/antigravity-remote-zh.user.js passes node --check', () => {
+  const output = execFileSync(process.execPath, [path.join(ROOT_DIR, 'scripts/build.mjs')], {
+    cwd: ROOT_DIR,
+    encoding: 'utf8'
+  });
+  assert.match(output, /Built dist\/antigravity-remote-zh\.user\.js/);
+  assert.ok(fs.existsSync(distPath), 'dist/antigravity-remote-zh.user.js should exist');
+
+  assert.doesNotThrow(() => {
+    execFileSync(process.execPath, ['--check', distPath], { cwd: ROOT_DIR, stdio: 'pipe' });
+  }, 'dist/antigravity-remote-zh.user.js must pass node --check');
+});
+
+test('3. compiled UserScript has valid metadata, features, and v2.3.0 performance invariants', () => {
+  const script = fs.readFileSync(distPath, 'utf8');
+
+  assert.ok(script.startsWith('// ==UserScript==\n'), 'Must start with // ==UserScript==');
+  assert.ok(script.includes('// ==/UserScript=='), 'Must contain // ==/UserScript==');
+  assert.match(script, /\/\/ @version\s+2\.4\.0/);
+  assert.match(script, /\/\/ @license\s+MIT/);
+  assert.doesNotMatch(script, /greasyfork\.org\/scripts\/606079/, 'Must not include legacy Greasy Fork script 606079 URLs');
+  assert.doesNotMatch(script, /@downloadURL|@updateURL/, 'Must not include third-party @downloadURL/@updateURL');
+
+  assert.ok(script.includes('var I18N_DATA ='), 'Must bundle I18N_DATA');
+  assert.ok(script.includes('"Working": "正在运行"'), 'Must include exact dictionary entries');
+  assert.ok(script.includes('[data-testid="menu-option-description"]'), 'Must include menu-option-description CSS');
+  assert.ok(script.includes('[data-testid="download-desktop-app-button"]'), 'Must include download-desktop-app-button CSS');
+  assert.ok(script.includes('agy-branch-badge'), 'Must include agy-branch-badge');
+  assert.ok(script.includes('agy-branch-popover'), 'Must include agy-branch-popover');
+  assert.ok(script.includes('vcsWorkspaceState'), 'Must include Redux vcsWorkspaceState integration');
+  assert.ok(script.includes('trajectorySummaries'), 'Must include Redux trajectorySummaries integration');
+  assert.ok(script.includes('repoInfoApi'), 'Must include Redux repoInfoApi fallback');
+
+  assert.ok(script.includes('observer.takeRecords()'), 'Must use observer.takeRecords()');
+  assert.ok(script.includes('[data-markdown-root]'), 'Must skip [data-markdown-root] streaming text');
+  assert.doesNotMatch(script, /addEventListener\s*\(\s*['"]pointerenter['"]/, 'Must not register pointerenter storm listener');
+  assert.doesNotMatch(script, /setInterval\s*\(/, 'Must not contain periodic 15s full rescan timer');
+  const attrFilterMatch = script.match(/OBSERVER_ATTRIBUTE_FILTER\s*=\s*TRANSLATABLE_ATTRS\.concat\(\[([\s\S]*?)\]\)/);
+  assert.ok(attrFilterMatch, 'Must define OBSERVER_ATTRIBUTE_FILTER');
+  assert.doesNotMatch(attrFilterMatch[1], /['"]class['"]/, 'OBSERVER_ATTRIBUTE_FILTER must not watch class attribute');
+});
+
+test('4. i18n engine unit tests', () => {
+  const { createI18nEngine } = require(path.join(ROOT_DIR, 'src/core/i18n-engine.js'));
+  const { parseEnabledValue } = require(path.join(ROOT_DIR, 'src/main.js'));
+  const exact = JSON.parse(fs.readFileSync(exactPath, 'utf8'));
+  const patterns = JSON.parse(fs.readFileSync(patternsPath, 'utf8'));
+
+  const engine = createI18nEngine({ exact, patterns });
+
+  assert.equal(engine.translate('Working'), '正在运行');
+  assert.equal(engine.translate('  Save  '), '保存');
+  assert.equal(engine.translate('Cancel\n  Sending   Message'), '取消发送消息');
+
+  assert.equal(engine.translate('Start Best-of-3'), '启动 Best-of-3');
+  assert.equal(engine.translate('No MCP servers found for "demo"'), '未找到匹配“demo”的 MCP 服务器');
+
+  assert.equal(engine.translate('Save:'), '保存：');
+  assert.equal(engine.translate('Save (Ctrl+S)'), '保存 (Ctrl+S)');
+
+  assert.equal(engine.translate('12345'), null);
+  assert.equal(engine.translate('https://antigravity.google/docs'), null);
+  assert.equal(engine.translate('file:///workspace/app.js'), null);
+  assert.equal(engine.translate('550e8400-e29b-41d4-a716-446655440000'), null);
+  assert.equal(engine.translate('a'.repeat(300)), null);
+  assert.equal(engine.translate('正在运行'), null);
+
+  assert.equal(engine.cache.has('Working'), true);
+  assert.equal(engine.translate('Working'), '正在运行');
+
+  assert.equal(parseEnabledValue(true), true);
+  assert.equal(parseEnabledValue(undefined), true);
+  assert.equal(parseEnabledValue(false), false);
+  assert.equal(parseEnabledValue('false'), false);
+  assert.equal(parseEnabledValue(0), false);
+  assert.equal(parseEnabledValue('0'), false);
+});
+
+test('5. branch discovery, smart sorting, capping, and search filtering unit tests', () => {
+  const {
+    collectWorkspaceBranches,
+    sortBranches,
+    filterAndCapBranches
+  } = require(path.join(ROOT_DIR, 'src/features/branch-indicator.js'));
+
+  const mockState = {
+    vcsWorkspaceState: {
+      byWorkspaceUri: {
+        'conv-1\0file:///workspace/demo': {
+          vcsType: 1,
+          currentRef: 'feat/popover',
+          targetBranch: 'main',
+          upstreamBranch: 'origin/feat/popover'
+        }
+      }
+    },
+    repoInfoApi: {
+      queries: {
+        q1: {
+          data: {
+            'file:///workspace/demo': {
+              repoUri: 'file:///workspace/demo',
+              currentBranch: 'feat/popover',
+              branches: ['zeta', 'dev', 'main', 'alpha', 'master', 'develop', 'feat/popover'],
+              branchWorktrees: {
+                'hotfix/login': '/tmp/wt-login',
+                'main': '/tmp/wt-main'
+              }
+            },
+            'file:///workspace/other': {
+              repoUri: 'file:///workspace/other',
+              currentBranch: 'unrelated',
+              branches: ['unrelated']
+            }
+          }
+        }
+      }
+    }
+  };
+
+  const collected = collectWorkspaceBranches(mockState, 'conv-1', 'file:///workspace/demo');
+  assert.ok(collected.includes('feat/popover'));
+  assert.ok(collected.includes('origin/feat/popover'));
+  assert.ok(collected.includes('hotfix/login'));
+  assert.ok(!collected.includes('unrelated'), 'Must not include branches from other repos');
+  assert.equal(new Set(collected).size, collected.length, 'Collected branches must be deduplicated');
+
+  const sorted = sortBranches(collected, 'feat/popover');
+  assert.deepEqual(sorted.slice(0, 5), ['feat/popover', 'main', 'master', 'develop', 'dev']);
+  assert.deepEqual(sorted.slice(5), ['alpha', 'hotfix/login', 'origin/feat/popover', 'zeta']);
+
+  const manyBranches = ['feat/active', 'main', 'develop'];
+  for (let i = 1; i <= 30; i++) {
+    manyBranches.push(`feature/task-${String(i).padStart(2, '0')}`);
+  }
+  const sortedMany = sortBranches(manyBranches, 'feat/active');
+  assert.equal(sortedMany.length, 33);
+
+  const initialView = filterAndCapBranches(sortedMany, '', 20);
+  assert.equal(initialView.items.length, 20);
+  assert.equal(initialView.total, 33);
+  assert.equal(initialView.capped, true);
+  assert.equal(initialView.isFiltered, false);
+  assert.equal(initialView.items[0], 'feat/active');
+
+  const searched = filterAndCapBranches(sortedMany, 'task-30', 20);
+  assert.deepEqual(searched.items, ['feature/task-30']);
+  assert.equal(searched.total, 33);
+  assert.equal(searched.matchedCount, 1);
+  assert.equal(searched.capped, false);
+  assert.equal(searched.isFiltered, true);
+
+  const multiToken = filterAndCapBranches(sortedMany, 'FEATURE 29', 20);
+  assert.deepEqual(multiToken.items, ['feature/task-29']);
+
+  const noMatch = filterAndCapBranches(sortedMany, 'nonexistent-xyz', 20);
+  assert.deepEqual(noMatch.items, []);
+  assert.equal(noMatch.matchedCount, 0);
+});
+
+test('6. worktree branch resolution, newConvoWorkspace, and VCS subscription transition', () => {
+  const {
+    vcsKey,
+    isConversationEnvPending,
+    getWorkspaceUriForConversation,
+    resolveBranchInfo,
+    collectWorkspaceBranches,
+    createVcsSubscriptionManager
+  } = require(path.join(ROOT_DIR, 'src/features/branch-indicator.js'));
+
+  const worktreeUri = 'file:///workspace/demo-worktrees/feat-wt';
+  const mainRepoUri = 'file:///workspace/demo';
+  const cascadeId = 'conv-wt-1';
+
+  const wtState = {
+    newConvoWorkspace: {
+      workspaceUrisByCascadeId: {
+        [cascadeId]: [worktreeUri]
+      },
+      convosWithPendingCreationEnvs: {
+        [cascadeId]: 'worktree'
+      }
+    },
+    conversation: {
+      startingConversations: [{ conversationId: 'conv-wt-2', status: 'sendingInitial' }]
+    },
+    vcsWorkspaceState: {
+      byWorkspaceUri: {
+        [vcsKey(worktreeUri, cascadeId)]: { vcsType: 0 }
+      }
+    },
+    repoInfoApi: {
+      queries: {
+        q1: {
+          data: {
+            [mainRepoUri]: {
+              repoUri: mainRepoUri,
+              currentBranch: 'main',
+              branches: ['main', 'develop', 'feat/wt'],
+              branchWorktrees: {
+                'feat/wt': '/workspace/demo-worktrees/feat-wt'
+              }
+            }
+          }
+        }
+      }
+    }
+  };
+
+  assert.equal(getWorkspaceUriForConversation(wtState, cascadeId), worktreeUri);
+  assert.equal(isConversationEnvPending(wtState, cascadeId), true);
+  assert.equal(isConversationEnvPending(wtState, 'conv-wt-2'), true);
+  assert.equal(isConversationEnvPending(wtState, 'conv-ready'), false);
+
+  // vcsType=0 时回退匹配 branchWorktrees，返回精确的 worktree 分支而非主仓 main
+  const wtInfo = resolveBranchInfo(wtState, cascadeId, worktreeUri);
+  assert.ok(wtInfo);
+  assert.equal(wtInfo.branch, 'feat/wt');
+  assert.equal(wtInfo.workspaceUri, worktreeUri);
+
+  // worktree 弹窗也能收集到主仓全部历史分支
+  const wtBranches = collectWorkspaceBranches(wtState, cascadeId, worktreeUri);
+  assert.ok(wtBranches.includes('feat/wt'));
+  assert.ok(wtBranches.includes('main'));
+  assert.ok(wtBranches.includes('develop'));
+
+  // 订阅切换：从主仓 URI 切到新 worktree URI 时自动退订旧键并订阅新键
+  const dispatched = [];
+  const fakeStore = { dispatch: (action) => dispatched.push(action) };
+  const subMgr = createVcsSubscriptionManager();
+
+  const desired1 = new Map([[vcsKey(mainRepoUri, cascadeId), { workspaceUri: mainRepoUri, conversationId: cascadeId }]]);
+  subMgr.sync(fakeStore, desired1, wtState);
+  assert.equal(dispatched.length, 1);
+  assert.equal(dispatched[0].type, 'vcsWorkspaceState/vcsSubscribe');
+  assert.equal(dispatched[0].payload.workspaceUri, mainRepoUri);
+
+  const desired2 = new Map([[vcsKey(worktreeUri, cascadeId), { workspaceUri: worktreeUri, conversationId: cascadeId }]]);
+  subMgr.sync(fakeStore, desired2, wtState);
+  assert.equal(dispatched.length, 3);
+  assert.equal(dispatched[1].type, 'vcsWorkspaceState/vcsUnsubscribe');
+  assert.equal(dispatched[1].payload.workspaceUri, mainRepoUri);
+  assert.equal(dispatched[2].type, 'vcsWorkspaceState/vcsSubscribe');
+  assert.equal(dispatched[2].payload.workspaceUri, worktreeUri);
+
+  subMgr.cleanup(fakeStore);
+  assert.equal(subMgr.subscriptions.size, 0);
+});
