@@ -1,6 +1,6 @@
 # antigravity-remote-zh
 
-Google Antigravity Remote Control 网页端中文汉化与界面增强油猴脚本（v2.8.4）。
+Google Antigravity Remote Control 网页端中文汉化与界面增强油猴脚本（v2.9.0）。
 
 ## 安装
 

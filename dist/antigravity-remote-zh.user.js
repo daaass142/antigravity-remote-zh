@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Antigravity 远程控制网页全量汉化 (Remote Control 中文)
 // @namespace    https://antigravity.google/
-// @version      2.8.4
+// @version      2.9.0
 // @description  为 Google Antigravity Remote Control 手机端与桌面端网页界面（含 antigravity.static.usercontent.goog 沙箱 iframe）提供全量中文本地化、Google 翻译自动补全本地词典、标签页自动同步会话标题、当前模型 5 小时与周限额常驻展示、模型右侧 Git 分支展示与搜索复制、菜单描述自动换行及界面精简优化；兼容 iOS Safari（拦截 100 / Userscripts / Stay）与 Tampermonkey。
 // @author       antigravity-zh-auto
 // @license      MIT
@@ -25,7 +25,7 @@
 (function () {
   'use strict';
 
-  var AGY_SCRIPT_VERSION = "2.8.4";
+  var AGY_SCRIPT_VERSION = "2.9.0";
 
   var I18N_DATA = {
     "exact": {
@@ -9816,40 +9816,84 @@
       '  font-size: 11px;',
       '  color: var(--muted-foreground, #71717a);',
       '}',
+      '@keyframes agy-quota-pop-in {',
+      '  from { opacity: 0; transform: translateY(5px) scale(0.985); }',
+      '  to { opacity: 1; transform: translateY(0) scale(1); }',
+      '}',
+      '@keyframes agy-quota-spin {',
+      '  from { transform: rotate(0deg); }',
+      '  to { transform: rotate(360deg); }',
+      '}',
       '[data-testid="agy-quota-popover"] {',
       '  position: fixed;',
       '  z-index: 2147483000;',
       '  display: flex;',
       '  flex-direction: column;',
       '  background-color: var(--card, var(--background, #ffffff));',
+      '  background-color: color-mix(in srgb, var(--card, var(--background, #ffffff)) 94%, transparent);',
+      '  backdrop-filter: blur(20px) saturate(160%);',
+      '  -webkit-backdrop-filter: blur(20px) saturate(160%);',
       '  color: var(--foreground, #0a0a0c);',
       '  border: 1px solid var(--border, rgba(128, 128, 128, 0.2));',
-      '  border-radius: 12px;',
-      '  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24);',
+      '  border-radius: 14px;',
+      '  box-shadow: 0 20px 44px -12px rgba(0, 0, 0, 0.2), 0 4px 14px -4px rgba(0, 0, 0, 0.08);',
       '  overflow: hidden;',
       '  user-select: none;',
       '  font-size: 12px;',
       '  line-height: 1.4;',
+      '  animation: agy-quota-pop-in 150ms cubic-bezier(0.16, 1, 0.3, 1);',
       '}',
       '[data-testid="agy-quota-popover"] [data-agy-quota-header] {',
       '  display: flex;',
       '  align-items: center;',
       '  justify-content: space-between;',
       '  gap: 8px;',
-      '  padding: 8px 12px;',
-      '  border-bottom: 1px solid var(--border, rgba(128, 128, 128, 0.16));',
+      '  padding: 11px 14px 10px;',
+      '  border-bottom: 1px solid var(--border, rgba(128, 128, 128, 0.14));',
+      '}',
+      '[data-testid="agy-quota-popover"] [data-agy-quota-title-wrap] {',
+      '  display: inline-flex;',
+      '  align-items: center;',
+      '  gap: 6px;',
+      '  font-size: 13px;',
+      '  font-weight: 600;',
+      '  letter-spacing: -0.01em;',
+      '  color: var(--foreground, #0a0a0c);',
+      '}',
+      '[data-testid="agy-quota-popover"] [data-agy-quota-model-pill] {',
+      '  display: inline-flex;',
+      '  align-items: center;',
+      '  max-width: 172px;',
+      '  padding: 2px 8px;',
+      '  border-radius: 9999px;',
+      '  font-size: 11px;',
+      '  font-weight: 500;',
+      '  color: var(--muted-foreground, #71717a);',
+      '  background-color: var(--secondary, rgba(128, 128, 128, 0.1));',
+      '  border: 1px solid var(--border, rgba(128, 128, 128, 0.14));',
+      '  overflow: hidden;',
+      '  text-overflow: ellipsis;',
+      '  white-space: nowrap;',
       '}',
       '[data-testid="agy-quota-popover"] [data-agy-quota-body] {',
       '  display: flex;',
       '  flex-direction: column;',
-      '  gap: 10px;',
-      '  padding: 10px 12px;',
+      '  gap: 8px;',
+      '  padding: 10px;',
       '  overflow-y: auto;',
       '}',
       '[data-testid="agy-quota-popover"] [data-agy-quota-group] {',
       '  display: flex;',
       '  flex-direction: column;',
-      '  gap: 6px;',
+      '  gap: 10px;',
+      '  padding: 10px 12px;',
+      '  border-radius: 10px;',
+      '  background-color: color-mix(in srgb, var(--secondary, rgba(128, 128, 128, 0.08)) 48%, transparent);',
+      '  border: 1px solid var(--border, rgba(128, 128, 128, 0.12));',
+      '}',
+      '[data-testid="agy-quota-popover"] [data-agy-quota-group][data-active="true"] {',
+      '  background-color: color-mix(in srgb, var(--secondary, rgba(128, 128, 128, 0.12)) 72%, transparent);',
+      '  border-color: color-mix(in srgb, var(--foreground, #0a0a0c) 14%, var(--border, rgba(128, 128, 128, 0.18)));',
       '}',
       '[data-testid="agy-quota-popover"] [data-agy-quota-group-head] {',
       '  display: flex;',
@@ -9857,10 +9901,30 @@
       '  justify-content: space-between;',
       '  gap: 8px;',
       '}',
+      '[data-testid="agy-quota-popover"] [data-agy-quota-group-name] {',
+      '  display: inline-flex;',
+      '  align-items: center;',
+      '  gap: 6px;',
+      '  font-size: 12px;',
+      '  font-weight: 600;',
+      '  color: var(--foreground, #0a0a0c);',
+      '}',
+      '[data-testid="agy-quota-popover"] [data-agy-quota-active-pill] {',
+      '  display: inline-flex;',
+      '  align-items: center;',
+      '  gap: 4px;',
+      '  padding: 2px 7px;',
+      '  border-radius: 9999px;',
+      '  font-size: 10px;',
+      '  font-weight: 600;',
+      '  line-height: 1.2;',
+      '  background-color: rgba(16, 185, 129, 0.12);',
+      '  color: #10b981;',
+      '}',
       '[data-testid="agy-quota-popover"] [data-agy-quota-row] {',
       '  display: flex;',
       '  flex-direction: column;',
-      '  gap: 4px;',
+      '  gap: 5px;',
       '}',
       '[data-testid="agy-quota-popover"] [data-agy-quota-row-top] {',
       '  display: flex;',
@@ -9868,30 +9932,81 @@
       '  justify-content: space-between;',
       '  gap: 8px;',
       '  font-size: 12px;',
+      '}',
+      '[data-testid="agy-quota-popover"] [data-agy-quota-row-label] {',
       '  color: var(--muted-foreground, #71717a);',
+      '  font-weight: 500;',
+      '}',
+      '[data-testid="agy-quota-popover"] [data-agy-quota-pct] {',
+      '  display: inline-flex;',
+      '  align-items: center;',
+      '  padding: 1px 6px;',
+      '  border-radius: 6px;',
+      '  font-size: 12px;',
+      '  font-weight: 600;',
+      '  font-variant-numeric: tabular-nums;',
+      '  line-height: 1.35;',
       '}',
       '[data-testid="agy-quota-popover"] [data-agy-quota-track] {',
       '  width: 100%;',
-      '  height: 5px;',
+      '  height: 6px;',
       '  border-radius: 9999px;',
-      '  background-color: var(--secondary, rgba(128, 128, 128, 0.18));',
+      '  background-color: color-mix(in srgb, var(--foreground, #0a0a0c) 8%, transparent);',
       '  overflow: hidden;',
       '}',
       '[data-testid="agy-quota-popover"] [data-agy-quota-fill] {',
       '  height: 100%;',
       '  border-radius: 9999px;',
-      '  transition: width 160ms ease;',
+      '  transition: width 220ms cubic-bezier(0.16, 1, 0.3, 1);',
       '}',
       '[data-testid="agy-quota-popover"] [data-agy-quota-reset] {',
+      '  display: inline-flex;',
+      '  align-items: center;',
+      '  gap: 4px;',
       '  font-size: 11px;',
       '  color: var(--muted-foreground, #71717a);',
-      '  opacity: 0.85;',
+      '  opacity: 0.78;',
       '}',
       '[data-testid="agy-quota-popover"] [data-agy-quota-footer] {',
-      '  padding: 6px 12px;',
+      '  display: flex;',
+      '  align-items: center;',
+      '  justify-content: space-between;',
+      '  gap: 8px;',
+      '  padding: 8px 12px;',
       '  border-top: 1px solid var(--border, rgba(128, 128, 128, 0.14));',
+      '  background-color: color-mix(in srgb, var(--secondary, rgba(128, 128, 128, 0.08)) 42%, transparent);',
       '  font-size: 11px;',
       '  color: var(--muted-foreground, #71717a);',
+      '}',
+      '[data-testid="agy-quota-popover"] [data-agy-quota-sync-wrap] {',
+      '  display: inline-flex;',
+      '  align-items: center;',
+      '  gap: 6px;',
+      '}',
+      '[data-testid="agy-quota-popover"] [data-agy-quota-refresh] {',
+      '  display: inline-flex;',
+      '  align-items: center;',
+      '  gap: 4px;',
+      '  padding: 3px 8px;',
+      '  border-radius: 6px;',
+      '  border: 1px solid transparent;',
+      '  background: transparent;',
+      '  color: var(--foreground, #0a0a0c);',
+      '  font-size: 11px;',
+      '  font-weight: 500;',
+      '  cursor: pointer;',
+      '  transition: background-color 120ms ease, border-color 120ms ease, opacity 120ms ease;',
+      '}',
+      '[data-testid="agy-quota-popover"] [data-agy-quota-refresh]:hover:not(:disabled) {',
+      '  background-color: var(--secondary, rgba(128, 128, 128, 0.12));',
+      '  border-color: var(--border, rgba(128, 128, 128, 0.16));',
+      '}',
+      '[data-testid="agy-quota-popover"] [data-agy-quota-refresh]:disabled {',
+      '  opacity: 0.55;',
+      '  cursor: default;',
+      '}',
+      '[data-testid="agy-quota-popover"] [data-agy-quota-refresh][data-loading="true"] svg {',
+      '  animation: agy-quota-spin 750ms linear infinite;',
       '}'
     ].join('\n');
     (targetDoc.head || targetDoc.documentElement).appendChild(style);
@@ -12234,13 +12349,49 @@
       var rect = activeBadge.getBoundingClientRect();
       var vw = g.innerWidth || (doc.documentElement && doc.documentElement.clientWidth) || 360;
       var vh = g.innerHeight || (doc.documentElement && doc.documentElement.clientHeight) || 640;
-      var popWidth = Math.min(310, Math.max(240, vw - 16));
+      var popWidth = Math.min(324, Math.max(264, vw - 16));
       var left = Math.max(8, Math.min(rect.left, vw - popWidth - 8));
-      var bottom = Math.max(8, vh - rect.top + 8);
+      var bottom = Math.max(8, vh - rect.top + 10);
       activePopover.style.width = popWidth + 'px';
       activePopover.style.left = left + 'px';
       activePopover.style.bottom = bottom + 'px';
-      activePopover.style.maxHeight = Math.max(180, Math.min(420, rect.top - 16)) + 'px';
+      activePopover.style.maxHeight = Math.max(200, Math.min(460, rect.top - 16)) + 'px';
+    }
+
+    function createQuotaSvg(size, pathD) {
+      var ns = 'http://www.w3.org/2000/svg';
+      var svg = doc.createElementNS(ns, 'svg');
+      svg.setAttribute('width', String(size));
+      svg.setAttribute('height', String(size));
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.setAttribute('fill', 'none');
+      svg.setAttribute('stroke', 'currentColor');
+      svg.setAttribute('stroke-width', '2');
+      svg.setAttribute('stroke-linecap', 'round');
+      svg.setAttribute('stroke-linejoin', 'round');
+      svg.setAttribute('aria-hidden', 'true');
+      svg.style.flexShrink = '0';
+      var paths = Array.isArray(pathD) ? pathD : [pathD];
+      for (var i = 0; i < paths.length; i++) {
+        var p = doc.createElementNS(ns, 'path');
+        p.setAttribute('d', paths[i]);
+        svg.appendChild(p);
+      }
+      return svg;
+    }
+
+    function getQuotaBarGradient(color) {
+      if (color === '#ef4444') return 'linear-gradient(90deg, #f87171 0%, #ef4444 100%)';
+      if (color === '#f59e0b') return 'linear-gradient(90deg, #fbbf24 0%, #f59e0b 100%)';
+      if (color === '#10b981') return 'linear-gradient(90deg, #34d399 0%, #10b981 100%)';
+      return 'linear-gradient(90deg, #a1a1aa 0%, #71717a 100%)';
+    }
+
+    function getQuotaTintBg(color) {
+      if (color === '#ef4444') return 'rgba(239, 68, 68, 0.12)';
+      if (color === '#f59e0b') return 'rgba(245, 158, 11, 0.13)';
+      if (color === '#10b981') return 'rgba(16, 185, 129, 0.12)';
+      return 'rgba(128, 128, 128, 0.12)';
     }
 
     function buildLimitBarRow(title, limitObj, limitKind) {
@@ -12251,16 +12402,19 @@
       topLine.setAttribute('data-agy-quota-row-top', '1');
 
       var nameEl = doc.createElement('span');
+      nameEl.setAttribute('data-agy-quota-row-label', '1');
       nameEl.textContent = title;
       topLine.appendChild(nameEl);
 
       var valEl = doc.createElement('span');
-      valEl.style.fontWeight = '500';
-      valEl.style.fontVariantNumeric = 'tabular-nums';
+      valEl.setAttribute('data-agy-quota-pct', '1');
+      var color = getQuotaLevelColor(limitObj ? limitObj.remaining : null, limitKind);
       if (limitObj && typeof limitObj.remaining === 'number') {
-        valEl.style.color = getQuotaLevelColor(limitObj.remaining, limitKind);
-        valEl.textContent = '剩余 ' + limitObj.remaining + '%';
+        valEl.style.color = color;
+        valEl.style.backgroundColor = getQuotaTintBg(color);
+        valEl.textContent = limitObj.remaining + '%';
       } else {
+        valEl.style.color = 'var(--muted-foreground, #71717a)';
         valEl.style.opacity = '0.6';
         valEl.textContent = '--';
       }
@@ -12272,8 +12426,8 @@
       var fill = doc.createElement('div');
       fill.setAttribute('data-agy-quota-fill', '1');
       var pct = (limitObj && typeof limitObj.remaining === 'number') ? limitObj.remaining : 0;
-      fill.style.width = pct + '%';
-      fill.style.backgroundColor = getQuotaLevelColor(limitObj ? limitObj.remaining : null, limitKind);
+      fill.style.width = (pct > 0 && pct < 3 ? 3 : pct) + '%';
+      fill.style.background = getQuotaBarGradient(color);
       track.appendChild(fill);
       row.appendChild(track);
 
@@ -12281,7 +12435,10 @@
       if (resetLabel) {
         var resetEl = doc.createElement('div');
         resetEl.setAttribute('data-agy-quota-reset', '1');
-        resetEl.textContent = resetLabel;
+        resetEl.appendChild(createQuotaSvg(11, ['M12 6v6l4 2', 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z']));
+        var resetTxt = doc.createElement('span');
+        resetTxt.textContent = resetLabel;
+        resetEl.appendChild(resetTxt);
         row.appendChild(resetEl);
       }
 
@@ -12293,19 +12450,18 @@
 
       var header = doc.createElement('div');
       header.setAttribute('data-agy-quota-header', '1');
+      var titleWrap = doc.createElement('span');
+      titleWrap.setAttribute('data-agy-quota-title-wrap', '1');
+      titleWrap.appendChild(createQuotaSvg(14, ['M12 14l4-4', 'M3.34 19a10 10 0 1 1 17.32 0']));
       var titleEl = doc.createElement('span');
-      titleEl.style.fontWeight = '600';
       titleEl.textContent = '模型用量';
-      header.appendChild(titleEl);
+      titleWrap.appendChild(titleEl);
+      header.appendChild(titleWrap);
 
       if (currentModelName) {
         var modelTag = doc.createElement('span');
-        modelTag.style.fontSize = '11px';
-        modelTag.style.opacity = '0.72';
-        modelTag.style.overflow = 'hidden';
-        modelTag.style.textOverflow = 'ellipsis';
-        modelTag.style.whiteSpace = 'nowrap';
-        modelTag.style.maxWidth = '180px';
+        modelTag.setAttribute('data-agy-quota-model-pill', '1');
+        modelTag.title = currentModelName;
         modelTag.textContent = currentModelName;
         header.appendChild(modelTag);
       }
@@ -12317,11 +12473,12 @@
       var hasAnyData = !!(quotaSnapshot && quotaSnapshot.groups && (quotaSnapshot.groups.gemini || quotaSnapshot.groups.claudeGpt));
       if (!hasAnyData) {
         var empty = doc.createElement('div');
-        empty.style.padding = '14px 12px';
+        empty.style.padding = '16px 12px';
+        empty.style.textAlign = 'center';
         empty.style.fontSize = '12px';
         empty.style.color = 'var(--muted-foreground, #71717a)';
-        empty.style.lineHeight = '1.5';
-        empty.textContent = '暂未读取到用量数据。请先在菜单中打开一次「用量」面板，脚本将自动同步并常驻展示当前模型的 5 小时限额与周限额。';
+        empty.style.lineHeight = '1.55';
+        empty.textContent = '暂未同步到用量数据，点击下方「刷新」或打开一次原生「用量」菜单即可同步。';
         body.appendChild(empty);
       } else {
         var order = currentGroupKey === 'claudeGpt' ? ['claudeGpt', 'gemini'] : ['gemini', 'claudeGpt'];
@@ -12329,26 +12486,30 @@
           var gk = order[i];
           var gData = quotaSnapshot.groups[gk];
           if (!gData) continue;
+          var isCurrentGroup = gk === currentGroupKey;
           var section = doc.createElement('div');
           section.setAttribute('data-agy-quota-group', gk);
+          if (isCurrentGroup) section.setAttribute('data-active', 'true');
 
           var secHead = doc.createElement('div');
           secHead.setAttribute('data-agy-quota-group-head', '1');
-          var secTitle = doc.createElement('span');
-          secTitle.style.fontWeight = '500';
-          secTitle.textContent = gData.label || getQuotaGroupDisplayName(gk);
-          secHead.appendChild(secTitle);
 
-          if (gk === currentGroupKey) {
+          var secNameWrap = doc.createElement('span');
+          secNameWrap.setAttribute('data-agy-quota-group-name', '1');
+          var groupAccent = gk === 'gemini' ? '#3b82f6' : '#a855f7';
+          secNameWrap.appendChild(makeMiniDot(groupAccent, false));
+          var secTitle = doc.createElement('span');
+          secTitle.textContent = gData.label || getQuotaGroupDisplayName(gk);
+          secNameWrap.appendChild(secTitle);
+          secHead.appendChild(secNameWrap);
+
+          if (isCurrentGroup) {
             var activeTag = doc.createElement('span');
-            activeTag.style.padding = '2px 6px';
-            activeTag.style.borderRadius = '4px';
-            activeTag.style.fontSize = '10px';
-            activeTag.style.lineHeight = '1';
-            activeTag.style.backgroundColor = 'rgba(16, 185, 129, 0.16)';
-            activeTag.style.color = '#10b981';
-            activeTag.style.fontWeight = '500';
-            activeTag.textContent = '当前';
+            activeTag.setAttribute('data-agy-quota-active-pill', '1');
+            activeTag.appendChild(makeMiniDot('#10b981', false));
+            var activeTxt = doc.createElement('span');
+            activeTxt.textContent = '当前使用';
+            activeTag.appendChild(activeTxt);
             secHead.appendChild(activeTag);
           }
           section.appendChild(secHead);
@@ -12362,32 +12523,30 @@
 
       var footer = doc.createElement('div');
       footer.setAttribute('data-agy-quota-footer', '1');
-      footer.style.display = 'flex';
-      footer.style.alignItems = 'center';
-      footer.style.justifyContent = 'space-between';
-      footer.style.gap = '8px';
 
+      var syncWrap = doc.createElement('span');
+      syncWrap.setAttribute('data-agy-quota-sync-wrap', '1');
+      syncWrap.appendChild(makeMiniDot(hasAnyData ? '#10b981' : '#71717a', false));
       var ageTextEl = doc.createElement('span');
       var age = quotaSnapshot ? formatAgeText(quotaSnapshot.updatedAt) : '';
       ageTextEl.textContent = age || '等待同步用量';
-      footer.appendChild(ageTextEl);
+      syncWrap.appendChild(ageTextEl);
+      footer.appendChild(syncWrap);
 
       var refreshBtn = doc.createElement('button');
       refreshBtn.type = 'button';
-      refreshBtn.textContent = quotaFetchInFlight ? '刷新中...' : '刷新';
+      refreshBtn.setAttribute('data-agy-quota-refresh', '1');
+      refreshBtn.setAttribute('data-loading', quotaFetchInFlight ? 'true' : 'false');
       refreshBtn.disabled = quotaFetchInFlight;
-      refreshBtn.style.border = 'none';
-      refreshBtn.style.background = 'transparent';
-      refreshBtn.style.color = 'var(--foreground, #0a0a0c)';
-      refreshBtn.style.fontSize = '11px';
-      refreshBtn.style.fontWeight = '500';
-      refreshBtn.style.cursor = quotaFetchInFlight ? 'default' : 'pointer';
-      refreshBtn.style.opacity = quotaFetchInFlight ? '0.5' : '0.85';
-      refreshBtn.style.padding = '2px 4px';
+      refreshBtn.appendChild(createQuotaSvg(12, ['M21 12a9 9 0 1 1-2.64-6.36', 'M21 3v6h-6']));
+      var refreshTxt = doc.createElement('span');
+      refreshTxt.textContent = quotaFetchInFlight ? '刷新中' : '刷新';
+      refreshBtn.appendChild(refreshTxt);
       refreshBtn.addEventListener('click', function (ev) {
         ev.preventDefault();
         ev.stopPropagation();
-        refreshBtn.textContent = '刷新中...';
+        refreshBtn.setAttribute('data-loading', 'true');
+        refreshTxt.textContent = '刷新中';
         refreshBtn.disabled = true;
         triggerRemoteQuotaFetch(true).then(function () {
           if (activePopover === popover) {
@@ -12432,7 +12591,7 @@
       }
     }
 
-    function makeMiniDot(color) {
+    function makeMiniDot(color, withHalo) {
       var dot = doc.createElement('span');
       dot.style.display = 'inline-block';
       dot.style.width = '6px';
@@ -12440,6 +12599,9 @@
       dot.style.borderRadius = '9999px';
       dot.style.flexShrink = '0';
       dot.style.backgroundColor = color;
+      if (withHalo !== false && color === '#ef4444') {
+        dot.style.boxShadow = '0 0 0 2.5px rgba(239, 68, 68, 0.22)';
+      }
       return dot;
     }
 

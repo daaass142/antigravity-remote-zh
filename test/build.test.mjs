@@ -64,9 +64,9 @@ test('3. compiled UserScript has valid metadata, features, and v2.3.0 performanc
 
   assert.ok(script.startsWith('// ==UserScript==\n'), 'Must start with // ==UserScript==');
   assert.ok(script.includes('// ==/UserScript=='), 'Must contain // ==/UserScript==');
-  assert.match(script, /\/\/ @version\s+2\.8\.4/);
+  assert.match(script, /\/\/ @version\s+2\.9\.0/);
   assert.match(script, /\/\/ @grant\s+GM_setClipboard/);
-  assert.ok(script.includes('var AGY_SCRIPT_VERSION = "2.8.4";'), 'Must inject AGY_SCRIPT_VERSION matching package.json');
+  assert.ok(script.includes('var AGY_SCRIPT_VERSION = "2.9.0";'), 'Must inject AGY_SCRIPT_VERSION matching package.json');
   assert.ok(script.includes('当前版本：v'), 'Must display version in userscript menu');
   assert.ok(script.includes('Debug 模式'), 'Must include Debug toggle in userscript menu');
   assert.ok(script.includes('复制 Debug 诊断信息'), 'Must support one-click clipboard copy of Debug diagnostics');
