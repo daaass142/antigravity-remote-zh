@@ -64,7 +64,7 @@ test('3. compiled UserScript has valid metadata, features, and v2.3.0 performanc
 
   assert.ok(script.startsWith('// ==UserScript==\n'), 'Must start with // ==UserScript==');
   assert.ok(script.includes('// ==/UserScript=='), 'Must contain // ==/UserScript==');
-  assert.match(script, /\/\/ @version\s+2\.7\.0/);
+  assert.match(script, /\/\/ @version\s+2\.7\.1/);
   assert.match(script, /\/\/ @grant\s+GM_xmlhttpRequest/);
   assert.match(script, /\/\/ @connect\s+translate\.googleapis\.com/);
   assert.match(script, /\/\/ @license\s+MIT/);
@@ -634,6 +634,7 @@ test('10. model quota indicator parses model-quota-panel DOM, Redux state, and s
     normalizeQuotaGroupKey,
     getQuotaLevelColor,
     parseQuotaPanelDom,
+    parseOfficialQuotaGroups,
     extractQuotaFromReduxState,
     mergeQuotaSnapshots,
     detectCurrentModelInfo
@@ -725,21 +726,47 @@ test('10. model quota indicator parses model-quota-panel DOM, Redux state, and s
   const parsedSvg = parseQuotaPanelDom(svgOnlyPanel);
   assert.equal(parsedSvg.groups.gemini.fiveHour.remaining, 49);
 
-  // 3) 从 Redux 状态提取模型配额并与现有快照智能合并
-  const mockReduxState = {
-    userQuotaApi: {
+  // 3) 精确解析官方 modelQuotaApi.queries.all.data.groups（含 Protobuf oneof remaining 与 BigInt resetTime）
+  const futureFiveHoursSec = BigInt(Math.floor((Date.now() + 3 * 3600 * 1000 + 49 * 60 * 1000) / 1000));
+  const futureWeeklySec = BigInt(Math.floor((Date.now() + 6 * 86400 * 1000 + 22 * 3600 * 1000) / 1000));
+  const officialReduxState = {
+    modelQuotaApi: {
       queries: {
-        q1: {
+        all: {
+          status: 'fulfilled',
+          fulfilledTimeStamp: Date.now() - 2000,
           data: {
-            quotaGroups: [
+            isInitialized: true,
+            groups: [
               {
-                displayName: 'Gemini Models',
-                fiveHourLimit: { remainingFraction: 0.42 },
-                weeklyLimit: { remainingFraction: 0.85 }
+                displayName: 'Gemini models',
+                buckets: [
+                  {
+                    bucketId: 'gemini-weekly',
+                    window: 'weekly',
+                    remaining: { case: 'remainingFraction', value: 0.86 },
+                    resetTime: { seconds: futureWeeklySec, nanos: 0 },
+                    description: 'You have used some of your weekly limit.'
+                  },
+                  {
+                    bucketId: 'gemini-5h',
+                    window: '5h',
+                    remaining: { case: 'remainingFraction', value: 0.49 },
+                    resetTime: { seconds: futureFiveHoursSec, nanos: 0 },
+                    description: 'You have used some of your 5-hour limit.'
+                  }
+                ]
               },
               {
-                displayName: 'Claude & GPT Models',
-                fiveHourLimit: { remainingFraction: 0.95 }
+                displayName: 'Claude & GPT models',
+                buckets: [
+                  {
+                    bucketId: 'claude-5h',
+                    window: '5h',
+                    remaining: { case: 'remainingFraction', value: 1 },
+                    description: ''
+                  }
+                ]
               }
             ]
           }
@@ -747,14 +774,19 @@ test('10. model quota indicator parses model-quota-panel DOM, Redux state, and s
       }
     }
   };
-  const fromRedux = extractQuotaFromReduxState(mockReduxState);
-  assert.ok(fromRedux);
-  assert.equal(fromRedux.groups.gemini.fiveHour.remaining, 42);
-  assert.equal(fromRedux.groups.gemini.weekly.remaining, 85);
-  assert.equal(fromRedux.groups.claudeGpt.fiveHour.remaining, 95);
+  const fromOfficial = extractQuotaFromReduxState(officialReduxState);
+  assert.ok(fromOfficial);
+  assert.equal(fromOfficial.source, 'modelQuotaApi');
+  assert.equal(fromOfficial.groups.gemini.weekly.remaining, 86);
+  assert.match(fromOfficial.groups.gemini.weekly.resetText, /6 天 \d+ 小时后重置/);
+  assert.equal(fromOfficial.groups.gemini.fiveHour.remaining, 49);
+  assert.match(fromOfficial.groups.gemini.fiveHour.resetText, /3 小时 \d+ 分钟后重置/);
+  assert.equal(fromOfficial.groups.claudeGpt.fiveHour.remaining, 100);
+  assert.equal(fromOfficial.groups.claudeGpt.fiveHour.resetText, '');
+  assert.ok(parseOfficialQuotaGroups(officialReduxState.modelQuotaApi.queries.all.data.groups));
 
-  const merged = mergeQuotaSnapshots(parsed, fromRedux);
-  assert.equal(merged.groups.gemini.fiveHour.remaining, 42);
+  const merged = mergeQuotaSnapshots(parsed, fromOfficial);
+  assert.equal(merged.groups.gemini.fiveHour.remaining, 49);
   assert.equal(merged.groups.claudeGpt.weekly.remaining, 50, 'Partial incoming update must preserve existing weekly limit');
 
   // 4) 根据模型选择器文本自动切换对应配额分组

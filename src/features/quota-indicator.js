@@ -206,9 +206,110 @@ function detectLimitKindFromObject(obj, parentKey) {
   return '';
 }
 
-// 启发式扫描 Redux Store 中可能存在的模型配额数据（受深度和节点数上限保护）
+function parseOfficialQuotaGroups(groups, sourceTag) {
+  if (!Array.isArray(groups) || groups.length === 0) return null;
+  var result = {};
+  var foundAny = false;
+
+  for (var i = 0; i < groups.length; i++) {
+    var g = groups[i];
+    if (!g || typeof g !== 'object') continue;
+    var headerText = typeof g.displayName === 'string' ? g.displayName.trim() : '';
+    var groupKey = normalizeQuotaGroupKey(headerText);
+    var buckets = Array.isArray(g.buckets) ? g.buckets : [];
+
+    if (!groupKey && buckets.length > 0) {
+      for (var bk = 0; bk < buckets.length; bk++) {
+        groupKey = normalizeQuotaGroupKey((buckets[bk] && (buckets[bk].displayName || buckets[bk].bucketId)) || '');
+        if (groupKey) break;
+      }
+    }
+    if (!groupKey) continue;
+
+    var entry = result[groupKey] || {
+      label: headerText ? (groupKey === 'claudeGpt' ? 'Claude 与 GPT 模型' : 'Gemini 模型') : getQuotaGroupDisplayName(groupKey),
+      fiveHour: null,
+      weekly: null
+    };
+
+    for (var j = 0; j < buckets.length; j++) {
+      var bucket = buckets[j];
+      if (!bucket || typeof bucket !== 'object' || bucket.disabled) continue;
+
+      var remaining = null;
+      if (bucket.remaining && typeof bucket.remaining === 'object' && bucket.remaining.case === 'remainingFraction' &&
+          typeof bucket.remaining.value === 'number' && isFinite(bucket.remaining.value)) {
+        remaining = clampPercent(bucket.remaining.value * 100);
+      } else {
+        remaining = extractFractionPercent(bucket);
+      }
+      if (remaining === null) continue;
+
+      var win = typeof bucket.window === 'string' ? bucket.window.trim().toLowerCase() : '';
+      var kind = '';
+      if (win === 'weekly' || /week/i.test(win)) {
+        kind = 'weekly';
+      } else if (win === '5h' || /^5\s*h/i.test(win) || (/^\d+h$/.test(win) && parseInt(win, 10) <= 12)) {
+        kind = 'fiveHour';
+      } else {
+        kind = detectLimitKindFromObject(bucket, win);
+      }
+      if (!kind) continue;
+
+      var resetText = '';
+      if (bucket.resetTime && (bucket.description || remaining < 100)) {
+        resetText = formatResetCountdown(bucket.resetTime);
+      }
+
+      if (!entry[kind] || remaining < entry[kind].remaining) {
+        entry[kind] = {
+          remaining: remaining,
+          resetText: resetText
+        };
+        foundAny = true;
+      }
+    }
+
+    if (entry.fiveHour || entry.weekly) {
+      result[groupKey] = entry;
+    }
+  }
+
+  if (!foundAny) return null;
+  return {
+    groups: result,
+    updatedAt: Date.now(),
+    source: sourceTag || 'redux'
+  };
+}
+
+// 优先精确读取官方 modelQuotaApi.queries[...].data.groups，未命中再退回启发式扫描
 function extractQuotaFromReduxState(state) {
   if (!state || typeof state !== 'object') return null;
+
+  var mq = state.modelQuotaApi;
+  if (mq && mq.queries && typeof mq.queries === 'object') {
+    var qKeys = Object.keys(mq.queries);
+    // 优先读取 'all'，再检查 'scope:*'
+    qKeys.sort(function (a, b) {
+      if (a === 'all') return -1;
+      if (b === 'all') return 1;
+      return 0;
+    });
+    for (var qi = 0; qi < qKeys.length; qi++) {
+      var qEntry = mq.queries[qKeys[qi]];
+      var qData = qEntry && qEntry.data;
+      if (qData && Array.isArray(qData.groups) && qData.groups.length > 0) {
+        var officialSnap = parseOfficialQuotaGroups(qData.groups, 'modelQuotaApi');
+        if (officialSnap) {
+          if (typeof qEntry.fulfilledTimeStamp === 'number' && isFinite(qEntry.fulfilledTimeStamp)) {
+            officialSnap.updatedAt = qEntry.fulfilledTimeStamp;
+          }
+          return officialSnap;
+        }
+      }
+    }
+  }
 
   var groups = {};
   var foundAny = false;
@@ -385,6 +486,9 @@ function initQuotaIndicator(root) {
   var domObserver = null;
   var activePopover = null;
   var activeBadge = null;
+  var lastAutoFetchAt = 0;
+  var quotaFetchInFlight = false;
+  var AUTO_FETCH_COOLDOWN_MS = 60000;
 
   function parseStoredQuota(raw) {
     if (!raw) return null;
@@ -485,6 +589,90 @@ function initQuotaIndicator(root) {
       } catch (_) {}
     }
     return cachedStore;
+  }
+
+  function findRetrieveQuotaFn() {
+    var candidates = [
+      doc.querySelector('[data-testid="model-selector-trigger"]'),
+      doc.querySelector('[data-testid="conversation-view"]'),
+      doc.querySelector('[data-testid="conversation-list-sidebar"]'),
+      doc.querySelector('[data-agent-composer-root]')
+    ];
+    for (var i = 0; i < candidates.length; i++) {
+      var el = candidates[i];
+      if (!el) continue;
+      var keys;
+      try { keys = Object.keys(el); } catch (_) { continue; }
+      var fiberKey = null;
+      for (var k = 0; k < keys.length; k++) {
+        if (keys[k].indexOf('__reactFiber') === 0) {
+          fiberKey = keys[k];
+          break;
+        }
+      }
+      if (!fiberKey) continue;
+      var fiber = el[fiberKey];
+      var guard = 0;
+      while (fiber && guard++ < 800) {
+        var props = fiber.memoizedProps;
+        if (props && props.value && typeof props.value === 'object') {
+          var ccs = props.value.core && props.value.core.cloudCodeService;
+          if (ccs && typeof ccs.retrieveUserQuotaSummary === 'function') {
+            return ccs.retrieveUserQuotaSummary.bind(ccs);
+          }
+          if (typeof props.value.retrieveUserQuotaSummary === 'function') {
+            return props.value.retrieveUserQuotaSummary.bind(props.value);
+          }
+        }
+        fiber = fiber.return;
+      }
+    }
+
+    var store = findReduxStore();
+    var st = store ? store.getState() : null;
+    var queries = st && st.modelQuotaApi && st.modelQuotaApi.queries;
+    if (queries && typeof queries === 'object') {
+      var qKeys = Object.keys(queries);
+      for (var q = 0; q < qKeys.length; q++) {
+        var origFn = queries[qKeys[q]] && queries[qKeys[q]].originalArgs && queries[qKeys[q]].originalArgs.retrieveUserQuotaSummary;
+        if (typeof origFn === 'function') return origFn;
+      }
+    }
+    return null;
+  }
+
+  function triggerRemoteQuotaFetch(forceRefresh) {
+    if (quotaFetchInFlight) return Promise.resolve(false);
+    var now = Date.now();
+    if (!forceRefresh && lastAutoFetchAt && (now - lastAutoFetchAt < AUTO_FETCH_COOLDOWN_MS)) {
+      return Promise.resolve(false);
+    }
+    var fn = findRetrieveQuotaFn();
+    if (typeof fn !== 'function') return Promise.resolve(false);
+
+    quotaFetchInFlight = true;
+    lastAutoFetchAt = now;
+    return Promise.resolve().then(function () {
+      return fn(!!forceRefresh);
+    }).then(function (res) {
+      quotaFetchInFlight = false;
+      var respGroups = (res && res.response && Array.isArray(res.response.groups))
+        ? res.response.groups
+        : (res && Array.isArray(res.groups) ? res.groups : null);
+      if (respGroups) {
+        var snap = parseOfficialQuotaGroups(respGroups, 'cloudCodeService');
+        if (snap) {
+          quotaSnapshot = mergeQuotaSnapshots(quotaSnapshot, snap);
+          saveStoredQuota(quotaSnapshot);
+          renderQuotaBadges();
+          return true;
+        }
+      }
+      return false;
+    }, function () {
+      quotaFetchInFlight = false;
+      return false;
+    });
   }
 
   function syncQuotaData() {
@@ -694,8 +882,40 @@ function initQuotaIndicator(root) {
 
     var footer = doc.createElement('div');
     footer.setAttribute('data-agy-quota-footer', '1');
+    footer.style.display = 'flex';
+    footer.style.alignItems = 'center';
+    footer.style.justifyContent = 'space-between';
+    footer.style.gap = '8px';
+
+    var ageTextEl = doc.createElement('span');
     var age = quotaSnapshot ? formatAgeText(quotaSnapshot.updatedAt) : '';
-    footer.textContent = age ? (age + ' · 打开菜单「用量」可即时刷新') : '打开菜单「用量」后自动同步';
+    ageTextEl.textContent = age || '等待同步用量';
+    footer.appendChild(ageTextEl);
+
+    var refreshBtn = doc.createElement('button');
+    refreshBtn.type = 'button';
+    refreshBtn.textContent = quotaFetchInFlight ? '刷新中...' : '刷新';
+    refreshBtn.disabled = quotaFetchInFlight;
+    refreshBtn.style.border = 'none';
+    refreshBtn.style.background = 'transparent';
+    refreshBtn.style.color = 'var(--foreground, #0a0a0c)';
+    refreshBtn.style.fontSize = '11px';
+    refreshBtn.style.fontWeight = '500';
+    refreshBtn.style.cursor = quotaFetchInFlight ? 'default' : 'pointer';
+    refreshBtn.style.opacity = quotaFetchInFlight ? '0.5' : '0.85';
+    refreshBtn.style.padding = '2px 4px';
+    refreshBtn.addEventListener('click', function (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      refreshBtn.textContent = '刷新中...';
+      refreshBtn.disabled = true;
+      triggerRemoteQuotaFetch(true).then(function () {
+        if (activePopover === popover) {
+          renderPopoverContent(popover, currentGroupKey, currentModelName);
+        }
+      });
+    });
+    footer.appendChild(refreshBtn);
     popover.appendChild(footer);
   }
 
@@ -957,6 +1177,7 @@ function initQuotaIndicator(root) {
               quotaSnapshot = mergeQuotaSnapshots(quotaSnapshot, stored);
             }
             scheduleQuotaUpdate(120);
+            triggerRemoteQuotaFetch(false);
           });
         }
       });
@@ -968,8 +1189,16 @@ function initQuotaIndicator(root) {
       }
       scheduleQuotaUpdate(150);
     });
-    setTimeout(function () { scheduleQuotaUpdate(0); }, 1200);
-    setTimeout(function () { scheduleQuotaUpdate(0); }, 2800);
+    setTimeout(function () {
+      scheduleQuotaUpdate(0);
+      triggerRemoteQuotaFetch(false);
+    }, 1200);
+    setTimeout(function () {
+      scheduleQuotaUpdate(0);
+      if (!quotaSnapshot || !quotaSnapshot.groups) {
+        triggerRemoteQuotaFetch(false);
+      }
+    }, 3000);
   }
 
   if (doc.readyState === 'loading' && typeof doc.addEventListener === 'function') {
@@ -989,6 +1218,7 @@ if (typeof module !== 'undefined' && module.exports) {
     getQuotaGroupDisplayName: getQuotaGroupDisplayName,
     getQuotaLevelColor: getQuotaLevelColor,
     parseQuotaPanelDom: parseQuotaPanelDom,
+    parseOfficialQuotaGroups: parseOfficialQuotaGroups,
     extractQuotaFromReduxState: extractQuotaFromReduxState,
     mergeQuotaSnapshots: mergeQuotaSnapshots,
     detectCurrentModelInfo: detectCurrentModelInfo,
