@@ -64,7 +64,7 @@ test('3. compiled UserScript has valid metadata, features, and v2.3.0 performanc
 
   assert.ok(script.startsWith('// ==UserScript==\n'), 'Must start with // ==UserScript==');
   assert.ok(script.includes('// ==/UserScript=='), 'Must contain // ==/UserScript==');
-  assert.match(script, /\/\/ @version\s+2\.5\.5/);
+  assert.match(script, /\/\/ @version\s+2\.6\.0/);
   assert.match(script, /\/\/ @grant\s+GM_xmlhttpRequest/);
   assert.match(script, /\/\/ @connect\s+translate\.googleapis\.com/);
   assert.match(script, /\/\/ @license\s+MIT/);
@@ -80,6 +80,7 @@ test('3. compiled UserScript has valid metadata, features, and v2.3.0 performanc
   assert.ok(script.includes('vcsWorkspaceState'), 'Must include Redux vcsWorkspaceState integration');
   assert.ok(script.includes('trajectorySummaries'), 'Must include Redux trajectorySummaries integration');
   assert.ok(script.includes('repoInfoApi'), 'Must include Redux repoInfoApi fallback');
+  assert.ok(script.includes('initPageTitleSync'), 'Must include page title sync feature');
 
   assert.ok(script.includes('observer.takeRecords()'), 'Must use observer.takeRecords()');
   assert.ok(script.includes('[data-markdown-root]'), 'Must skip [data-markdown-root] streaming text');
@@ -505,4 +506,123 @@ test('8. i18n runtime ignores <head> and <title> so page/session title is never 
 
   assert.equal(titleText.nodeValue, 'Working', '<title> text must never be translated');
   assert.equal(labelText.nodeValue, '正在运行', '<body> UI text should still be translated');
+});
+
+test('9. page title sync resolves session title from Redux/DOM and updates document.title', () => {
+  const {
+    DEFAULT_PAGE_TITLE,
+    cleanSessionTitle,
+    extractConversationIdFromPath,
+    resolveSessionPageTitle,
+    initPageTitleSync
+  } = require(path.join(ROOT_DIR, 'src/features/page-title.js'));
+
+  assert.equal(cleanSessionTitle('  修复标题显示问题  '), '修复标题显示问题');
+  assert.equal(cleanSessionTitle('Google Antigravity'), '');
+  assert.equal(cleanSessionTitle('谷歌反重力'), '');
+  assert.equal(cleanSessionTitle('5m'), '');
+  assert.equal(cleanSessionTitle('2分钟前'), '');
+  assert.equal(
+    extractConversationIdFromPath('/remote/conversations/a70abc5c-35e2-47a9-9c96-18df4f3a2d57'),
+    'a70abc5c-35e2-47a9-9c96-18df4f3a2d57'
+  );
+
+  // 1) 从 Redux trajectorySummaries 提取当前会话标题
+  const activeId = 'a70abc5c-35e2-47a9-9c96-18df4f3a2d57';
+  const stateActive = {
+    conversation: { convoState: { type: 'active', cascadeId: activeId } },
+    trajectorySummaries: {
+      summaries: {
+        [activeId]: { summary: '排查浏览器标题变谷歌反重力问题' }
+      }
+    }
+  };
+  assert.equal(resolveSessionPageTitle(stateActive, null), '排查浏览器标题变谷歌反重力问题');
+
+  // 2) 非活跃会话（如首页/设置页）应返回空，恢复默认标题
+  const stateIdle = {
+    conversation: { convoState: { type: 'home' } },
+    trajectorySummaries: stateActive.trajectorySummaries
+  };
+  assert.equal(resolveSessionPageTitle(stateIdle, null), '');
+
+  // 3) Redux 暂无标题时从侧边栏匹配当前会话行并跳过时间戳
+  const fakeSidebarRow = {
+    getAttribute(attr) { return attr === 'data-cascade-id' ? activeId : null; },
+    querySelector(sel) {
+      if (sel === 'a[href]' || sel === 'a') {
+        return {
+          getAttribute(attr) { return attr === 'href' ? `/conversations/${activeId}` : null; },
+          textContent: '2m 侧边栏会话名',
+          querySelectorAll() {
+            return [
+              {
+                hasAttribute(a) { return a === 'data-screenshot-volatile'; },
+                classList: { contains: () => false },
+                textContent: '2m'
+              },
+              {
+                hasAttribute() { return false; },
+                classList: { contains: () => false },
+                getAttribute() { return null; },
+                textContent: '侧边栏会话名'
+              }
+            ];
+          }
+        };
+      }
+      return null;
+    }
+  };
+  const mockDom = {
+    location: { pathname: `/conversations/${activeId}` },
+    querySelector(sel) {
+      if (sel === '[data-testid="conversation-view"]') {
+        return { getAttribute: (a) => (a === 'data-cascade-id' ? activeId : null) };
+      }
+      return null;
+    },
+    querySelectorAll(sel) {
+      if (sel === '[data-testid="conversation-row-sidebar"]') return [fakeSidebarRow];
+      return [];
+    }
+  };
+  assert.equal(resolveSessionPageTitle(null, mockDom), '侧边栏会话名');
+
+  // 4) initPageTitleSync 自动根据 Redux 切换和退出会话更新 document.title
+  let currentState = stateActive;
+  let subscriber = null;
+  const fakeStore = {
+    getState: () => currentState,
+    subscribe: (fn) => { subscriber = fn; return () => {}; }
+  };
+  const convViewNode = {
+    __reactFiberTest: { memoizedProps: { value: { store: fakeStore } }, return: null },
+    getAttribute: (a) => (a === 'data-cascade-id' ? activeId : null)
+  };
+  const mockDoc = {
+    title: 'Google Antigravity',
+    readyState: 'complete',
+    location: { pathname: `/conversations/${activeId}` },
+    querySelector(sel) {
+      if (sel === '[data-testid="conversation-view"]') return convViewNode;
+      return null;
+    },
+    querySelectorAll() { return []; }
+  };
+  const mockWindow = { document: mockDoc };
+  mockWindow.top = mockWindow;
+  mockWindow.self = mockWindow;
+
+  initPageTitleSync(mockWindow);
+  mockWindow.__AGY_SYNC_PAGE_TITLE__();
+  assert.equal(mockDoc.title, '排查浏览器标题变谷歌反重力问题');
+
+  // 退出会话后恢复默认标题
+  currentState = stateIdle;
+  mockDoc.location.pathname = '/';
+  mockDoc.querySelector = (sel) => (sel === '[data-testid="conversation-list-sidebar"]' ? convViewNode : null);
+  mockWindow.__AGY_SYNC_PAGE_TITLE__();
+  assert.equal(mockDoc.title, DEFAULT_PAGE_TITLE);
+  assert.equal(typeof subscriber, 'function');
 });

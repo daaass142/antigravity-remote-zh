@@ -56,6 +56,7 @@ function build() {
   const i18nEngine = stripNodeExports(readUtf8('src/core/i18n-engine.js'));
   const uiEnhancements = stripNodeExports(readUtf8('src/features/ui-enhancements.js'));
   const branchIndicator = stripNodeExports(readUtf8('src/features/branch-indicator.js'));
+  const pageTitle = stripNodeExports(readUtf8('src/features/page-title.js'));
   const main = stripNodeExports(readUtf8('src/main.js'));
 
   const i18nDataJson = JSON.stringify({ exact: mergedExact, patterns }, null, 2);
@@ -75,6 +76,8 @@ function build() {
     indentBlock(uiEnhancements),
     '',
     indentBlock(branchIndicator),
+    '',
+    indentBlock(pageTitle),
     '',
     indentBlock(main),
     '',
