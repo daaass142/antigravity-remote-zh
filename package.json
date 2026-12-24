@@ -1,6 +1,6 @@
 {
   "name": "antigravity-remote-zh",
-  "version": "2.8.3",
+  "version": "2.8.4",
   "description": "Chinese localization, live Git branch indicator, and UI enhancements UserScript for Google Antigravity Remote Control",
   "license": "MIT",
   "private": true,

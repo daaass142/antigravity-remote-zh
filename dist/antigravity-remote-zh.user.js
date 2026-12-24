@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Antigravity 远程控制网页全量汉化 (Remote Control 中文)
 // @namespace    https://antigravity.google/
-// @version      2.8.3
+// @version      2.8.4
 // @description  为 Google Antigravity Remote Control 手机端与桌面端网页界面（含 antigravity.static.usercontent.goog 沙箱 iframe）提供全量中文本地化、Google 翻译自动补全本地词典、标签页自动同步会话标题、当前模型 5 小时与周限额常驻展示、模型右侧 Git 分支展示与搜索复制、菜单描述自动换行及界面精简优化；兼容 iOS Safari（拦截 100 / Userscripts / Stay）与 Tampermonkey。
 // @author       antigravity-zh-auto
 // @license      MIT
@@ -25,7 +25,7 @@
 (function () {
   'use strict';
 
-  var AGY_SCRIPT_VERSION = "2.8.3";
+  var AGY_SCRIPT_VERSION = "2.8.4";
 
   var I18N_DATA = {
     "exact": {
@@ -11198,9 +11198,14 @@
     return rounded;
   }
 
-  function getQuotaLevelColor(percent) {
+  function getQuotaLevelColor(percent, limitKind) {
     if (typeof percent !== 'number' || !isFinite(percent)) return '#71717a';
-    if (percent < 20) return '#ef4444';
+    if (limitKind === 'fiveHour') {
+      if (percent < 40) return '#ef4444';
+      if (percent < 50) return '#f59e0b';
+      return '#10b981';
+    }
+    if (percent <= 20) return '#ef4444';
     if (percent < 50) return '#f59e0b';
     return '#10b981';
   }
@@ -12238,7 +12243,7 @@
       activePopover.style.maxHeight = Math.max(180, Math.min(420, rect.top - 16)) + 'px';
     }
 
-    function buildLimitBarRow(title, limitObj) {
+    function buildLimitBarRow(title, limitObj, limitKind) {
       var row = doc.createElement('div');
       row.setAttribute('data-agy-quota-row', '1');
 
@@ -12253,7 +12258,7 @@
       valEl.style.fontWeight = '500';
       valEl.style.fontVariantNumeric = 'tabular-nums';
       if (limitObj && typeof limitObj.remaining === 'number') {
-        valEl.style.color = getQuotaLevelColor(limitObj.remaining);
+        valEl.style.color = getQuotaLevelColor(limitObj.remaining, limitKind);
         valEl.textContent = '剩余 ' + limitObj.remaining + '%';
       } else {
         valEl.style.opacity = '0.6';
@@ -12268,7 +12273,7 @@
       fill.setAttribute('data-agy-quota-fill', '1');
       var pct = (limitObj && typeof limitObj.remaining === 'number') ? limitObj.remaining : 0;
       fill.style.width = pct + '%';
-      fill.style.backgroundColor = getQuotaLevelColor(limitObj ? limitObj.remaining : null);
+      fill.style.backgroundColor = getQuotaLevelColor(limitObj ? limitObj.remaining : null, limitKind);
       track.appendChild(fill);
       row.appendChild(track);
 
@@ -12348,8 +12353,8 @@
           }
           section.appendChild(secHead);
 
-          section.appendChild(buildLimitBarRow('5 小时限额', gData.fiveHour));
-          section.appendChild(buildLimitBarRow('周限额', gData.weekly));
+          section.appendChild(buildLimitBarRow('5 小时限额', gData.fiveHour, 'fiveHour'));
+          section.appendChild(buildLimitBarRow('周限额', gData.weekly, 'weekly'));
           body.appendChild(section);
         }
       }
@@ -12511,15 +12516,18 @@
             badge.appendChild(placeholder);
           } else {
             if (fivePct !== null) {
+              var fiveColor = getQuotaLevelColor(fivePct, 'fiveHour');
               var fiveWrap = doc.createElement('span');
               fiveWrap.style.display = 'inline-flex';
               fiveWrap.style.alignItems = 'center';
               fiveWrap.style.gap = '4px';
-              fiveWrap.appendChild(makeMiniDot(getQuotaLevelColor(fivePct)));
+              fiveWrap.appendChild(makeMiniDot(fiveColor));
               var fiveTxt = doc.createElement('span');
               fiveTxt.textContent = '5h ' + fivePct + '%';
-              if (fivePct < 20) fiveTxt.style.color = '#ef4444';
-              else if (fivePct < 50) fiveTxt.style.color = '#f59e0b';
+              if (fiveColor !== '#10b981') {
+                fiveTxt.style.color = fiveColor;
+                if (fiveColor === '#ef4444') fiveTxt.style.fontWeight = '600';
+              }
               fiveWrap.appendChild(fiveTxt);
               badge.appendChild(fiveWrap);
             }
@@ -12532,15 +12540,18 @@
             }
 
             if (weekPct !== null) {
+              var weekColor = getQuotaLevelColor(weekPct, 'weekly');
               var weekWrap = doc.createElement('span');
               weekWrap.style.display = 'inline-flex';
               weekWrap.style.alignItems = 'center';
               weekWrap.style.gap = '4px';
-              weekWrap.appendChild(makeMiniDot(getQuotaLevelColor(weekPct)));
+              weekWrap.appendChild(makeMiniDot(weekColor));
               var weekTxt = doc.createElement('span');
               weekTxt.textContent = '周 ' + weekPct + '%';
-              if (weekPct < 20) weekTxt.style.color = '#ef4444';
-              else if (weekPct < 50) weekTxt.style.color = '#f59e0b';
+              if (weekColor !== '#10b981') {
+                weekTxt.style.color = weekColor;
+                if (weekColor === '#ef4444') weekTxt.style.fontWeight = '600';
+              }
               weekWrap.appendChild(weekTxt);
               badge.appendChild(weekWrap);
             }

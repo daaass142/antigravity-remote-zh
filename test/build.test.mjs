@@ -64,9 +64,9 @@ test('3. compiled UserScript has valid metadata, features, and v2.3.0 performanc
 
   assert.ok(script.startsWith('// ==UserScript==\n'), 'Must start with // ==UserScript==');
   assert.ok(script.includes('// ==/UserScript=='), 'Must contain // ==/UserScript==');
-  assert.match(script, /\/\/ @version\s+2\.8\.3/);
+  assert.match(script, /\/\/ @version\s+2\.8\.4/);
   assert.match(script, /\/\/ @grant\s+GM_setClipboard/);
-  assert.ok(script.includes('var AGY_SCRIPT_VERSION = "2.8.3";'), 'Must inject AGY_SCRIPT_VERSION matching package.json');
+  assert.ok(script.includes('var AGY_SCRIPT_VERSION = "2.8.4";'), 'Must inject AGY_SCRIPT_VERSION matching package.json');
   assert.ok(script.includes('当前版本：v'), 'Must display version in userscript menu');
   assert.ok(script.includes('Debug 模式'), 'Must include Debug toggle in userscript menu');
   assert.ok(script.includes('复制 Debug 诊断信息'), 'Must support one-click clipboard copy of Debug diagnostics');
@@ -724,9 +724,20 @@ test('10. model quota indicator parses model-quota-panel DOM, Redux state, and s
   assert.equal(normalizeQuotaGroupKey('Claude Sonnet 4.5'), 'claudeGpt');
   assert.equal(normalizeQuotaGroupKey('GPT-5.2'), 'claudeGpt');
 
-  assert.equal(getQuotaLevelColor(86), '#10b981');
-  assert.equal(getQuotaLevelColor(49), '#f59e0b');
-  assert.equal(getQuotaLevelColor(12), '#ef4444');
+  // 周限额 <= 20% 标红、21%~49% 标黄、>= 50% 标绿
+  assert.equal(getQuotaLevelColor(86, 'weekly'), '#10b981');
+  assert.equal(getQuotaLevelColor(50, 'weekly'), '#10b981');
+  assert.equal(getQuotaLevelColor(49, 'weekly'), '#f59e0b');
+  assert.equal(getQuotaLevelColor(21, 'weekly'), '#f59e0b');
+  assert.equal(getQuotaLevelColor(20, 'weekly'), '#ef4444');
+  assert.equal(getQuotaLevelColor(12, 'weekly'), '#ef4444');
+  assert.equal(getQuotaLevelColor(20), '#ef4444');
+  // 5 小时限额 < 40% 标红、40%~49% 标黄、>= 50% 标绿
+  assert.equal(getQuotaLevelColor(50, 'fiveHour'), '#10b981');
+  assert.equal(getQuotaLevelColor(49, 'fiveHour'), '#f59e0b');
+  assert.equal(getQuotaLevelColor(40, 'fiveHour'), '#f59e0b');
+  assert.equal(getQuotaLevelColor(39, 'fiveHour'), '#ef4444');
+  assert.equal(getQuotaLevelColor(15, 'fiveHour'), '#ef4444');
 
   // 1) 精确模拟用户提供的 [data-testid="model-quota-panel"] DOM 结构（含中文文案与 SVG 进度环）
   function makeLimitRow(labelText, pctText, resetText, dashArray, dashOffset) {
