@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Antigravity 远程控制网页全量汉化 (Remote Control 中文)
 // @namespace    https://antigravity.google/
-// @version      2.5.4
+// @version      2.5.5
 // @description  为 Google Antigravity Remote Control 手机端与桌面端网页界面（含 antigravity.static.usercontent.goog 沙箱 iframe）提供全量中文本地化、Google 翻译自动补全本地词典、模型右侧 Git 分支展示与搜索复制、菜单描述自动换行及界面精简优化；兼容 iOS Safari（拦截 100 / Userscripts / Stay）与 Tampermonkey。
 // @author       antigravity-zh-auto
 // @license      MIT
@@ -8081,8 +8081,9 @@
     // 跳过快捷键与 CLI 参数
     if (/^(?:(?:Ctrl|Cmd|Command|Alt|Option|Shift|Meta|Enter|Esc|Escape|Tab|Space|Backspace|Delete|Up|Down|Left|Right)(?:\s*\+\s*[\w\[\]\\/;.,`\-=]+)*)$/i.test(text)) return false;
     if (/^--?[a-zA-Z0-9][\w-]*$/.test(text)) return false;
-    // 跳过常见模型名
+    // 跳过常见模型名与独立品牌名（避免 "Google Antigravity" 被直译为“谷歌反重力”）
     if (/^(?:Gemini|Claude|GPT|OpenAI|Anthropic|Llama|Qwen|DeepSeek|o[134])\b/i.test(text) && text.length < 48) return false;
+    if (/^(?:Google\s+)?Antigravity(?:\s+(?:IDE|CLI|App|Remote(?:\s+Control)?))?$/i.test(text)) return false;
     // 跳过单个代码标识符、纯小写斜杠命令名、文件名、snake_case、camelCase、kebab-case
     if (text.indexOf(' ') === -1) {
       if (/^[a-z][a-z0-9_-]*$/.test(text)) return false;
@@ -8231,10 +8232,18 @@
       if (!loaded || typeof loaded !== 'object') return 0;
       var keys = Object.keys(loaded);
       var count = 0;
+      var pruned = false;
       for (var i = 0; i < keys.length; i++) {
         var k = keys[i];
         var v = loaded[k];
-        if (!k || typeof v !== 'string' || !v || v === k) continue;
+        if (!k || typeof v !== 'string' || !v || v === k) {
+          pruned = true;
+          continue;
+        }
+        if (!isAutoTranslatableText(k)) {
+          pruned = true;
+          continue;
+        }
         autoDict[k] = v;
         if (!Object.prototype.hasOwnProperty.call(exactDict, k)) {
           exactDict[k] = v;
@@ -8242,6 +8251,7 @@
           count++;
         }
       }
+      if (pruned) schedulePersist();
       return count;
     }
 
@@ -8657,6 +8667,7 @@
     }
 
     var IGNORED_TAGS = {
+      'HEAD': 1, 'TITLE': 1, 'META': 1, 'LINK': 1, 'BASE': 1,
       'SCRIPT': 1, 'STYLE': 1, 'CODE': 1, 'PRE': 1, 'NOSCRIPT': 1,
       'SVG': 1, 'PATH': 1, 'CANVAS': 1, 'MAT-ICON': 1,
       'IFRAME': 1, 'VIDEO': 1, 'AUDIO': 1
@@ -8733,6 +8744,8 @@
       'agent-topic-artifact-markdown': 1,
       'doc-row-title': 1,
       'file-title-name': 1,
+      'conversation-title': 1,
+      'conversation-header-title': 1,
       'agy-branch-badge': 1,
       'agy-branch-popover': 1
     };

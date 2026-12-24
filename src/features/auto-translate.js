@@ -28,8 +28,9 @@ function isAutoTranslatableText(raw) {
   // 跳过快捷键与 CLI 参数
   if (/^(?:(?:Ctrl|Cmd|Command|Alt|Option|Shift|Meta|Enter|Esc|Escape|Tab|Space|Backspace|Delete|Up|Down|Left|Right)(?:\s*\+\s*[\w\[\]\\/;.,`\-=]+)*)$/i.test(text)) return false;
   if (/^--?[a-zA-Z0-9][\w-]*$/.test(text)) return false;
-  // 跳过常见模型名
+  // 跳过常见模型名与独立品牌名（避免 "Google Antigravity" 被直译为“谷歌反重力”）
   if (/^(?:Gemini|Claude|GPT|OpenAI|Anthropic|Llama|Qwen|DeepSeek|o[134])\b/i.test(text) && text.length < 48) return false;
+  if (/^(?:Google\s+)?Antigravity(?:\s+(?:IDE|CLI|App|Remote(?:\s+Control)?))?$/i.test(text)) return false;
   // 跳过单个代码标识符、纯小写斜杠命令名、文件名、snake_case、camelCase、kebab-case
   if (text.indexOf(' ') === -1) {
     if (/^[a-z][a-z0-9_-]*$/.test(text)) return false;
@@ -178,10 +179,18 @@ function createAutoTranslator(options) {
     if (!loaded || typeof loaded !== 'object') return 0;
     var keys = Object.keys(loaded);
     var count = 0;
+    var pruned = false;
     for (var i = 0; i < keys.length; i++) {
       var k = keys[i];
       var v = loaded[k];
-      if (!k || typeof v !== 'string' || !v || v === k) continue;
+      if (!k || typeof v !== 'string' || !v || v === k) {
+        pruned = true;
+        continue;
+      }
+      if (!isAutoTranslatableText(k)) {
+        pruned = true;
+        continue;
+      }
       autoDict[k] = v;
       if (!Object.prototype.hasOwnProperty.call(exactDict, k)) {
         exactDict[k] = v;
@@ -189,6 +198,7 @@ function createAutoTranslator(options) {
         count++;
       }
     }
+    if (pruned) schedulePersist();
     return count;
   }
 

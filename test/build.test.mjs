@@ -64,7 +64,7 @@ test('3. compiled UserScript has valid metadata, features, and v2.3.0 performanc
 
   assert.ok(script.startsWith('// ==UserScript==\n'), 'Must start with // ==UserScript==');
   assert.ok(script.includes('// ==/UserScript=='), 'Must contain // ==/UserScript==');
-  assert.match(script, /\/\/ @version\s+2\.5\.4/);
+  assert.match(script, /\/\/ @version\s+2\.5\.5/);
   assert.match(script, /\/\/ @grant\s+GM_xmlhttpRequest/);
   assert.match(script, /\/\/ @connect\s+translate\.googleapis\.com/);
   assert.match(script, /\/\/ @license\s+MIT/);
@@ -362,6 +362,13 @@ test('7. auto-translate filter, Google response parser, batching and persistence
   assert.equal(isAutoTranslatableText('swarm'), false);
   assert.equal(isAutoTranslatableText('compact'), false);
   assert.equal(isAutoTranslatableText('btw'), false);
+  // 独立品牌名绝对不能进入自动翻译（防止直译成“谷歌反重力”）
+  assert.equal(isAutoTranslatableText('Google Antigravity'), false);
+  assert.equal(isAutoTranslatableText('Antigravity'), false);
+  assert.equal(isAutoTranslatableText('Antigravity IDE'), false);
+  assert.equal(isAutoTranslatableText('Google Antigravity Remote Control'), false);
+  // 包含品牌名的正常 UI 句子仍允许自动翻译
+  assert.equal(isAutoTranslatableText('Antigravity is syncing your settings'), true);
 
   const url = buildGoogleTranslateUrl('Hello World', 'en', 'zh-CN');
   assert.ok(url.startsWith('https://translate.googleapis.com/translate_a/single?client=gtx'));
@@ -376,7 +383,10 @@ test('7. auto-translate filter, Google response parser, batching and persistence
     exactDict,
     translationCache: cache,
     bootDelayMs: 0,
-    loadDict: () => Promise.resolve({ 'Cached Label': '已缓存标签' }),
+    loadDict: () => Promise.resolve({
+      'Cached Label': '已缓存标签',
+      'Google Antigravity': '谷歌反重力'
+    }),
     saveDict: (d) => { savedDict = { ...d }; },
     requestJson: async (reqUrl) => {
       const q = new URL(reqUrl).searchParams.get('q') || '';
@@ -394,12 +404,14 @@ test('7. auto-translate filter, Google response parser, batching and persistence
 
   await translator.ready;
   assert.equal(exactDict['Cached Label'], '已缓存标签');
+  assert.equal(exactDict['Google Antigravity'], undefined);
 
   const fakeNode1 = { nodeType: 3 };
   const fakeNode2 = { nodeType: 3 };
   assert.equal(translator.enqueue('Quick Action', fakeNode1), true);
   assert.equal(translator.enqueue('Switch Branch', fakeNode2), true);
   assert.equal(translator.enqueue('Cached Label', fakeNode1), false);
+  assert.equal(translator.enqueue('Google Antigravity', fakeNode1), false);
   assert.equal(translator.enqueue('package.json', fakeNode1), false);
 
   await new Promise((r) => setTimeout(r, 400));
@@ -412,4 +424,85 @@ test('7. auto-translate filter, Google response parser, batching and persistence
   assert.ok(savedDict);
   assert.equal(savedDict['Quick Action'], '快捷操作');
   assert.equal(savedDict['Switch Branch'], '切换分支');
+  assert.equal(savedDict['Google Antigravity'], undefined);
+});
+
+test('8. i18n runtime ignores <head> and <title> so page/session title is never translated', () => {
+  const { startI18nRuntime } = require(path.join(ROOT_DIR, 'src/core/i18n-engine.js'));
+
+  function makeEl(tagName, attrs = {}) {
+    return {
+      nodeType: 1,
+      tagName,
+      isConnected: true,
+      className: '',
+      childElementCount: 0,
+      firstChild: null,
+      lastChild: null,
+      nextSibling: null,
+      previousSibling: null,
+      parentElement: null,
+      parentNode: null,
+      getAttribute(name) { return Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : null; },
+      hasAttribute(name) { return Object.prototype.hasOwnProperty.call(attrs, name); },
+      setAttribute(name, val) { attrs[name] = String(val); },
+      matches() { return false; },
+      closest() { return null; },
+      querySelector() { return null; },
+      querySelectorAll() { return []; }
+    };
+  }
+
+  function makeText(val) {
+    return {
+      nodeType: 3,
+      nodeValue: val,
+      isConnected: true,
+      parentElement: null,
+      parentNode: null,
+      nextSibling: null,
+      previousSibling: null
+    };
+  }
+
+  function appendChild(parent, child) {
+    child.parentNode = parent;
+    child.parentElement = parent;
+    if (!parent.firstChild) {
+      parent.firstChild = child;
+      parent.lastChild = child;
+    } else {
+      parent.lastChild.nextSibling = child;
+      child.previousSibling = parent.lastChild;
+      parent.lastChild = child;
+    }
+    if (child.nodeType === 1) parent.childElementCount++;
+    return child;
+  }
+
+  const html = makeEl('HTML');
+  const head = appendChild(html, makeEl('HEAD'));
+  const titleEl = appendChild(head, makeEl('TITLE'));
+  const titleText = appendChild(titleEl, makeText('Working'));
+  const body = appendChild(html, makeEl('BODY'));
+  const labelEl = appendChild(body, makeEl('DIV'));
+  const labelText = appendChild(labelEl, makeText('Working'));
+
+  const mockRoot = {
+    __AGY_I18N_DATA__: { exact: { Working: '正在运行' }, patterns: [] },
+    __AGY_AUTO_TRANSLATE_ENABLED__: false,
+    document: {
+      documentElement: html,
+      body,
+      readyState: 'complete',
+      location: { pathname: '/' },
+      querySelectorAll() { return []; }
+    }
+  };
+
+  startI18nRuntime(mockRoot);
+  mockRoot.__AGY_RUN_FULL_SCAN__();
+
+  assert.equal(titleText.nodeValue, 'Working', '<title> text must never be translated');
+  assert.equal(labelText.nodeValue, '正在运行', '<body> UI text should still be translated');
 });

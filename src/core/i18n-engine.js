@@ -227,6 +227,7 @@ function startI18nRuntime(root) {
   }
 
   var IGNORED_TAGS = {
+    'HEAD': 1, 'TITLE': 1, 'META': 1, 'LINK': 1, 'BASE': 1,
     'SCRIPT': 1, 'STYLE': 1, 'CODE': 1, 'PRE': 1, 'NOSCRIPT': 1,
     'SVG': 1, 'PATH': 1, 'CANVAS': 1, 'MAT-ICON': 1,
     'IFRAME': 1, 'VIDEO': 1, 'AUDIO': 1
@@ -303,6 +304,8 @@ function startI18nRuntime(root) {
     'agent-topic-artifact-markdown': 1,
     'doc-row-title': 1,
     'file-title-name': 1,
+    'conversation-title': 1,
+    'conversation-header-title': 1,
     'agy-branch-badge': 1,
     'agy-branch-popover': 1
   };
