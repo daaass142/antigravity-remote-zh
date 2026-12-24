@@ -347,6 +347,11 @@ function extractQuotaFromReduxState(state) {
     }
   }
 
+  // 仅当未发现官方 modelQuotaApi slice 时才启用启发式递归扫描，避免每次渲染白白遍历 500 个 Redux 节点
+  if (mq && typeof mq === 'object') {
+    return null;
+  }
+
   var groups = {};
   var foundAny = false;
   var visited = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
@@ -480,6 +485,29 @@ function mergeQuotaSnapshots(baseSnap, incomingSnap, replaceAll) {
   };
 }
 
+function areLimitEntriesEqual(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.remaining === b.remaining && (a.resetText || '') === (b.resetText || '');
+}
+
+function areQuotaGroupsEqual(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  var keys = ['gemini', 'claudeGpt'];
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    var ga = a[k];
+    var gb = b[k];
+    if (!ga && !gb) continue;
+    if (!ga || !gb) return false;
+    if (!areLimitEntriesEqual(ga.fiveHour, gb.fiveHour) || !areLimitEntriesEqual(ga.weekly, gb.weekly)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function detectCurrentModelInfo(composerEl) {
   var trigger = composerEl && typeof composerEl.querySelector === 'function'
     ? composerEl.querySelector('[data-testid="model-selector-trigger"]')
@@ -520,14 +548,18 @@ function initQuotaIndicator(root) {
   var lastAuthEpoch = '';
   var hasLiveQuotaInSession = false;
   var cachedStore = null;
+  var cachedRetrieveFn = null;
+  var lastParsedQuotaDataRef = null;
   var storeUnsub = null;
   var updateTimer = null;
+  var persistTimer = null;
   var domObserver = null;
   var activePopover = null;
   var activeBadge = null;
   var lastAutoFetchAt = 0;
   var quotaFetchInFlight = false;
   var AUTO_FETCH_COOLDOWN_MS = 60000;
+  var ACTIVITY_FETCH_COOLDOWN_MS = 45000;
 
   function parseStoredQuotaMap(raw) {
     if (!raw) return { version: 2, accounts: {} };
@@ -574,36 +606,40 @@ function initQuotaIndicator(root) {
 
   function saveStoredQuotaForAccount(accountKey, snap) {
     if (!accountKey || !snap || !snap.groups) return;
-    loadStoredQuotaMap().then(function (mapObj) {
-      var accounts = (mapObj && mapObj.accounts) ? mapObj.accounts : {};
-      accounts[accountKey] = snap;
+    if (persistTimer) clearTimeout(persistTimer);
+    persistTimer = setTimeout(function () {
+      persistTimer = null;
+      loadStoredQuotaMap().then(function (mapObj) {
+        var accounts = (mapObj && mapObj.accounts) ? mapObj.accounts : {};
+        accounts[accountKey] = snap;
 
-      var keys = Object.keys(accounts);
-      if (keys.length > MAX_QUOTA_ACCOUNT_CACHE) {
-        keys.sort(function (a, b) {
-          var ta = (accounts[a] && accounts[a].updatedAt) || 0;
-          var tb = (accounts[b] && accounts[b].updatedAt) || 0;
-          return tb - ta;
-        });
-        for (var i = MAX_QUOTA_ACCOUNT_CACHE; i < keys.length; i++) {
-          delete accounts[keys[i]];
+        var keys = Object.keys(accounts);
+        if (keys.length > MAX_QUOTA_ACCOUNT_CACHE) {
+          keys.sort(function (a, b) {
+            var ta = (accounts[a] && accounts[a].updatedAt) || 0;
+            var tb = (accounts[b] && accounts[b].updatedAt) || 0;
+            return tb - ta;
+          });
+          for (var i = MAX_QUOTA_ACCOUNT_CACHE; i < keys.length; i++) {
+            delete accounts[keys[i]];
+          }
         }
-      }
 
-      var payload = JSON.stringify({ version: 2, accounts: accounts });
-      try {
-        if (typeof GM_setValue === 'function') {
-          var res = GM_setValue(QUOTA_STORAGE_KEY, payload);
-          if (res && typeof res.then === 'function') res.catch(function () {});
-          return;
-        }
-      } catch (_) {}
-      try {
-        if (typeof localStorage !== 'undefined') {
-          localStorage.setItem(QUOTA_STORAGE_KEY, payload);
-        }
-      } catch (_) {}
-    });
+        var payload = JSON.stringify({ version: 2, accounts: accounts });
+        try {
+          if (typeof GM_setValue === 'function') {
+            var res = GM_setValue(QUOTA_STORAGE_KEY, payload);
+            if (res && typeof res.then === 'function') res.catch(function () {});
+            return;
+          }
+        } catch (_) {}
+        try {
+          if (typeof localStorage !== 'undefined') {
+            localStorage.setItem(QUOTA_STORAGE_KEY, payload);
+          }
+        } catch (_) {}
+      });
+    }, 300);
   }
 
   function ensureAccountIdentity(state) {
@@ -623,6 +659,8 @@ function initQuotaIndicator(root) {
     // 账号变化时立即丢弃旧账号内存配额，避免新账号短暂展示或滞留旧账号额度
     quotaSnapshot = null;
     hasLiveQuotaInSession = false;
+    lastParsedQuotaDataRef = null;
+    cachedRetrieveFn = null;
     lastAutoFetchAt = 0;
 
     var targetKey = currentAccountKey;
@@ -646,43 +684,56 @@ function initQuotaIndicator(root) {
   }
 
   function findReduxStore() {
-    if (cachedStore && typeof cachedStore.getState === 'function') return cachedStore;
-    var candidates = [
-      doc.querySelector('[data-testid="model-selector-trigger"]'),
-      doc.querySelector('[data-testid="conversation-view"]'),
-      doc.querySelector('[data-testid="conversation-list-sidebar"]'),
-      doc.querySelector('[data-agent-composer-root]')
-    ];
-    for (var i = 0; i < candidates.length; i++) {
-      var el = candidates[i];
-      if (!el) continue;
-      var keys;
-      try { keys = Object.keys(el); } catch (_) { continue; }
-      var fiberKey = null;
-      for (var k = 0; k < keys.length; k++) {
-        if (keys[k].indexOf('__reactFiber') === 0) {
-          fiberKey = keys[k];
+    if (!cachedStore && g.__AGY_REDUX_STORE__ && typeof g.__AGY_REDUX_STORE__.getState === 'function') {
+      cachedStore = g.__AGY_REDUX_STORE__;
+    }
+    if (!cachedStore || typeof cachedStore.getState !== 'function') {
+      var candidates = [
+        doc.querySelector('[data-testid="model-selector-trigger"]'),
+        doc.querySelector('[data-testid="conversation-view"]'),
+        doc.querySelector('[data-testid="conversation-list-sidebar"]'),
+        doc.querySelector('[data-agent-composer-root]')
+      ];
+      for (var i = 0; i < candidates.length; i++) {
+        var el = candidates[i];
+        if (!el) continue;
+        var keys;
+        try { keys = Object.keys(el); } catch (_) { continue; }
+        var fiberKey = null;
+        for (var k = 0; k < keys.length; k++) {
+          if (keys[k].indexOf('__reactFiber') === 0) {
+            fiberKey = keys[k];
+            break;
+          }
+        }
+        if (!fiberKey) continue;
+        var fiber = el[fiberKey];
+        var guard = 0;
+        while (fiber && guard++ < 600) {
+          var props = fiber.memoizedProps;
+          if (props) {
+            if (!cachedStore && props.value && props.value.store && typeof props.value.store.getState === 'function') {
+              cachedStore = props.value.store;
+            } else if (!cachedStore && props.store && typeof props.store.getState === 'function') {
+              cachedStore = props.store;
+            }
+            if (!cachedRetrieveFn && props.value && typeof props.value === 'object') {
+              var ccs = props.value.core && props.value.core.cloudCodeService;
+              if (ccs && typeof ccs.retrieveUserQuotaSummary === 'function') {
+                cachedRetrieveFn = ccs.retrieveUserQuotaSummary.bind(ccs);
+              } else if (typeof props.value.retrieveUserQuotaSummary === 'function') {
+                cachedRetrieveFn = props.value.retrieveUserQuotaSummary.bind(props.value);
+              }
+            }
+          }
+          if (cachedStore && cachedRetrieveFn) break;
+          fiber = fiber.return;
+        }
+        if (cachedStore) {
+          g.__AGY_REDUX_STORE__ = cachedStore;
           break;
         }
       }
-      if (!fiberKey) continue;
-      var fiber = el[fiberKey];
-      var guard = 0;
-      while (fiber && guard++ < 600) {
-        var props = fiber.memoizedProps;
-        if (props) {
-          if (props.value && props.value.store && typeof props.value.store.getState === 'function') {
-            cachedStore = props.value.store;
-            break;
-          }
-          if (props.store && typeof props.store.getState === 'function') {
-            cachedStore = props.store;
-            break;
-          }
-        }
-        fiber = fiber.return;
-      }
-      if (cachedStore) break;
     }
 
     if (cachedStore && !storeUnsub && typeof cachedStore.subscribe === 'function') {
@@ -690,21 +741,38 @@ function initQuotaIndicator(root) {
         var lastQuotaRef = null;
         var lastUserStatusRef = null;
         var lastAuthStateRef = null;
+        var lastModelSelRef = null;
+        var lastSummariesRef = null;
         storeUnsub = cachedStore.subscribe(function () {
           var st = cachedStore.getState();
           if (!st) return;
-          if (st.modelQuotaApi === lastQuotaRef &&
-              st.userStatus === lastUserStatusRef &&
-              st.authState === lastAuthStateRef) {
+          var quotaChanged = st.modelQuotaApi !== lastQuotaRef;
+          var userChanged = st.userStatus !== lastUserStatusRef;
+          var authChanged = st.authState !== lastAuthStateRef;
+          var modelChanged = st.modelSelection !== lastModelSelRef;
+          var summariesChanged = st.trajectorySummaries !== lastSummariesRef;
+
+          if (!quotaChanged && !userChanged && !authChanged && !modelChanged && !summariesChanged) {
             return;
           }
           lastQuotaRef = st.modelQuotaApi;
           lastUserStatusRef = st.userStatus;
           lastAuthStateRef = st.authState;
-          if (ensureAccountIdentity(st)) {
-            scheduleQuotaUpdate(50);
-          } else {
-            scheduleQuotaUpdate(250);
+          lastModelSelRef = st.modelSelection;
+          lastSummariesRef = st.trajectorySummaries;
+
+          if (userChanged || authChanged) {
+            if (ensureAccountIdentity(st)) {
+              scheduleQuotaUpdate(50);
+              return;
+            }
+          }
+          if (quotaChanged || modelChanged) {
+            scheduleQuotaUpdate(modelChanged ? 60 : 200);
+          }
+          // 对话活动更新后按 45 秒节流静默刷新一次额度（不聊天时不发任何请求）
+          if (summariesChanged && !doc.hidden && Date.now() - lastAutoFetchAt >= ACTIVITY_FETCH_COOLDOWN_MS) {
+            triggerRemoteQuotaFetch(false);
           }
         });
       } catch (_) {}
@@ -713,6 +781,24 @@ function initQuotaIndicator(root) {
   }
 
   function findRetrieveQuotaFn() {
+    if (typeof cachedRetrieveFn === 'function') return cachedRetrieveFn;
+
+    var store = findReduxStore();
+    if (typeof cachedRetrieveFn === 'function') return cachedRetrieveFn;
+
+    var st = store ? store.getState() : null;
+    var queries = st && st.modelQuotaApi && st.modelQuotaApi.queries;
+    if (queries && typeof queries === 'object') {
+      var qKeys = Object.keys(queries);
+      for (var q = 0; q < qKeys.length; q++) {
+        var origFn = queries[qKeys[q]] && queries[qKeys[q]].originalArgs && queries[qKeys[q]].originalArgs.retrieveUserQuotaSummary;
+        if (typeof origFn === 'function') {
+          cachedRetrieveFn = origFn;
+          return cachedRetrieveFn;
+        }
+      }
+    }
+
     var candidates = [
       doc.querySelector('[data-testid="model-selector-trigger"]'),
       doc.querySelector('[data-testid="conversation-view"]'),
@@ -739,26 +825,18 @@ function initQuotaIndicator(root) {
         if (props && props.value && typeof props.value === 'object') {
           var ccs = props.value.core && props.value.core.cloudCodeService;
           if (ccs && typeof ccs.retrieveUserQuotaSummary === 'function') {
-            return ccs.retrieveUserQuotaSummary.bind(ccs);
+            cachedRetrieveFn = ccs.retrieveUserQuotaSummary.bind(ccs);
+            return cachedRetrieveFn;
           }
           if (typeof props.value.retrieveUserQuotaSummary === 'function') {
-            return props.value.retrieveUserQuotaSummary.bind(props.value);
+            cachedRetrieveFn = props.value.retrieveUserQuotaSummary.bind(props.value);
+            return cachedRetrieveFn;
           }
         }
         fiber = fiber.return;
       }
     }
 
-    var store = findReduxStore();
-    var st = store ? store.getState() : null;
-    var queries = st && st.modelQuotaApi && st.modelQuotaApi.queries;
-    if (queries && typeof queries === 'object') {
-      var qKeys = Object.keys(queries);
-      for (var q = 0; q < qKeys.length; q++) {
-        var origFn = queries[qKeys[q]] && queries[qKeys[q]].originalArgs && queries[qKeys[q]].originalArgs.retrieveUserQuotaSummary;
-        if (typeof origFn === 'function') return origFn;
-      }
-    }
     return null;
   }
 
@@ -826,29 +904,35 @@ function initQuotaIndicator(root) {
       if (fromDom) {
         hasLiveQuotaInSession = true;
         var merged = mergeQuotaSnapshots(quotaSnapshot, fromDom, true);
-        if (!quotaSnapshot || JSON.stringify(quotaSnapshot.groups) !== JSON.stringify(merged.groups)) {
+        if (!quotaSnapshot || !areQuotaGroupsEqual(quotaSnapshot.groups, merged.groups)) {
           changed = true;
+          quotaSnapshot = merged;
+          saveStoredQuotaForAccount(currentAccountKey, quotaSnapshot);
+        } else {
+          quotaSnapshot.updatedAt = merged.updatedAt;
         }
-        quotaSnapshot = merged;
-        saveStoredQuotaForAccount(currentAccountKey, quotaSnapshot);
       }
     }
 
-    // 2. 尝试从 Redux Store 同步（不打开菜单时也能自动刷新）
+    // 2. 从 Redux Store 同步（引用未变时 $O(1)$ 跳过，零额外分配）
     if (state) {
-      try {
-        var fromRedux = extractQuotaFromReduxState(state);
-        if (fromRedux) {
-          var isOfficial = fromRedux.source === 'modelQuotaApi';
-          if (isOfficial) hasLiveQuotaInSession = true;
-          var mergedRedux = mergeQuotaSnapshots(quotaSnapshot, fromRedux, isOfficial);
-          if (!quotaSnapshot || JSON.stringify(quotaSnapshot.groups) !== JSON.stringify(mergedRedux.groups)) {
-            changed = true;
-            quotaSnapshot = mergedRedux;
-            saveStoredQuotaForAccount(currentAccountKey, quotaSnapshot);
+      var quotaApiRef = state.modelQuotaApi || null;
+      if (!quotaApiRef || quotaApiRef !== lastParsedQuotaDataRef) {
+        lastParsedQuotaDataRef = quotaApiRef;
+        try {
+          var fromRedux = extractQuotaFromReduxState(state);
+          if (fromRedux) {
+            var isOfficial = fromRedux.source === 'modelQuotaApi';
+            if (isOfficial) hasLiveQuotaInSession = true;
+            var mergedRedux = mergeQuotaSnapshots(quotaSnapshot, fromRedux, isOfficial);
+            if (!quotaSnapshot || !areQuotaGroupsEqual(quotaSnapshot.groups, mergedRedux.groups)) {
+              changed = true;
+              quotaSnapshot = mergedRedux;
+              saveStoredQuotaForAccount(currentAccountKey, quotaSnapshot);
+            }
           }
-        }
-      } catch (_) {}
+        } catch (_) {}
+      }
     }
 
     return changed;
@@ -1258,9 +1342,11 @@ function initQuotaIndicator(root) {
     if (!doc.body) return;
     var MO = g.MutationObserver || (typeof MutationObserver !== 'undefined' ? MutationObserver : null);
     if (MO && !domObserver) {
+      // 不启用 characterData 监听，避免 AI 流式输出 token 时高频唤醒回调
       domObserver = new MO(function (mutations) {
         for (var i = 0; i < mutations.length; i++) {
           var m = mutations[i];
+          if (m.type !== 'childList' || m.addedNodes.length === 0) continue;
           var tgt = m.target;
           if (tgt && tgt.nodeType === 1 && tgt.closest &&
               (tgt.closest('[data-testid="autoscroll-viewport"]') ||
@@ -1268,26 +1354,20 @@ function initQuotaIndicator(root) {
                tgt.closest('[data-testid="' + QUOTA_BADGE_TEST_ID + '"]'))) {
             continue;
           }
-          if (tgt && tgt.nodeType === 1 && tgt.closest && tgt.closest('[data-testid="model-quota-panel"]')) {
+          if (tgt && tgt.nodeType === 1 && tgt.closest &&
+              (tgt.closest('[data-testid="model-quota-panel"]') ||
+               tgt.closest('[data-testid="model-selector-trigger"]'))) {
             scheduleQuotaUpdate(80);
             return;
           }
-          if (tgt && tgt.nodeType === 3 && tgt.parentElement && tgt.parentElement.closest &&
-              (tgt.parentElement.closest('[data-testid="model-quota-panel"]') ||
-               tgt.parentElement.closest('[data-testid="model-selector-trigger"]'))) {
-            scheduleQuotaUpdate(80);
-            return;
-          }
-          if (m.type === 'childList') {
-            for (var j = 0; j < m.addedNodes.length; j++) {
-              var added = m.addedNodes[j];
-              if (!added || added.nodeType !== 1 || isOwnQuotaNode(added)) continue;
-              if ((added.getAttribute && added.getAttribute('data-testid') === 'model-quota-panel') ||
-                  (added.querySelector && (added.querySelector('[data-testid="model-quota-panel"]') ||
-                    added.querySelector('[data-testid="model-selector-trigger"]')))) {
-                scheduleQuotaUpdate(80);
-                return;
-              }
+          for (var j = 0; j < m.addedNodes.length; j++) {
+            var added = m.addedNodes[j];
+            if (!added || added.nodeType !== 1 || isOwnQuotaNode(added)) continue;
+            if ((added.getAttribute && added.getAttribute('data-testid') === 'model-quota-panel') ||
+                (added.querySelector && (added.querySelector('[data-testid="model-quota-panel"]') ||
+                  added.querySelector('[data-testid="model-selector-trigger"]')))) {
+              scheduleQuotaUpdate(80);
+              return;
             }
           }
         }
@@ -1295,8 +1375,7 @@ function initQuotaIndicator(root) {
       try {
         domObserver.observe(doc.body, {
           childList: true,
-          subtree: true,
-          characterData: true
+          subtree: true
         });
       } catch (_) {}
     }
@@ -1379,6 +1458,7 @@ if (typeof module !== 'undefined' && module.exports) {
     parseOfficialQuotaGroups: parseOfficialQuotaGroups,
     extractQuotaFromReduxState: extractQuotaFromReduxState,
     mergeQuotaSnapshots: mergeQuotaSnapshots,
+    areQuotaGroupsEqual: areQuotaGroupsEqual,
     detectCurrentModelInfo: detectCurrentModelInfo,
     initQuotaIndicator: initQuotaIndicator
   };

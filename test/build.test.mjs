@@ -64,7 +64,7 @@ test('3. compiled UserScript has valid metadata, features, and v2.3.0 performanc
 
   assert.ok(script.startsWith('// ==UserScript==\n'), 'Must start with // ==UserScript==');
   assert.ok(script.includes('// ==/UserScript=='), 'Must contain // ==/UserScript==');
-  assert.match(script, /\/\/ @version\s+2\.7\.2/);
+  assert.match(script, /\/\/ @version\s+2\.7\.3/);
   assert.match(script, /\/\/ @grant\s+GM_xmlhttpRequest/);
   assert.match(script, /\/\/ @connect\s+translate\.googleapis\.com/);
   assert.match(script, /\/\/ @license\s+MIT/);
@@ -640,6 +640,7 @@ test('10. model quota indicator parses model-quota-panel DOM, Redux state, and s
     parseOfficialQuotaGroups,
     extractQuotaFromReduxState,
     mergeQuotaSnapshots,
+    areQuotaGroupsEqual,
     detectCurrentModelInfo
   } = require(path.join(ROOT_DIR, 'src/features/quota-indicator.js'));
 
@@ -830,4 +831,15 @@ test('10. model quota indicator parses model-quota-panel DOM, Redux state, and s
   }, true);
   assert.equal(replaced.groups.gemini.fiveHour.remaining, 90);
   assert.equal(replaced.groups.claudeGpt, undefined);
+
+  // 6) 性能不变量：存在 modelQuotaApi 时直接短路不再启发式遍历其他 Redux slice；结构比对无误；不使用 characterData 监听
+  const emptyOfficialWithDecoy = {
+    modelQuotaApi: { queries: { all: { data: { groups: [], isInitialized: true, readFailed: true } } } },
+    userStatus: { decoyQuota: { displayName: 'Gemini', fiveHourLimit: { remainingFraction: 0.1 } } }
+  };
+  assert.equal(extractQuotaFromReduxState(emptyOfficialWithDecoy), null);
+  assert.equal(areQuotaGroupsEqual(parsed.groups, parsed.groups), true);
+  assert.equal(areQuotaGroupsEqual(parsed.groups, replaced.groups), false);
+  const quotaSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/features/quota-indicator.js'), 'utf8');
+  assert.doesNotMatch(quotaSrc, /characterData\s*:\s*true/, 'quota-indicator must not observe characterData on document.body');
 });

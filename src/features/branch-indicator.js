@@ -511,43 +511,50 @@ function initBranchIndicator(root) {
   }
 
   function findReduxStore() {
-    if (cachedStore && typeof cachedStore.getState === 'function') return cachedStore;
-    var candidates = [
-      document.querySelector('[data-testid="model-selector-trigger"]'),
-      document.querySelector('[data-testid="conversation-view"]'),
-      document.querySelector('[data-testid="conversation-list-sidebar"]'),
-      document.querySelector('[data-agent-composer-root]')
-    ];
-    for (var i = 0; i < candidates.length; i++) {
-      var el = candidates[i];
-      if (!el) continue;
-      var keys;
-      try { keys = Object.keys(el); } catch (_) { continue; }
-      var fiberKey = null;
-      for (var k = 0; k < keys.length; k++) {
-        if (keys[k].indexOf('__reactFiber') === 0) {
-          fiberKey = keys[k];
+    if (!cachedStore && g.__AGY_REDUX_STORE__ && typeof g.__AGY_REDUX_STORE__.getState === 'function') {
+      cachedStore = g.__AGY_REDUX_STORE__;
+    }
+    if (!cachedStore || typeof cachedStore.getState !== 'function') {
+      var candidates = [
+        document.querySelector('[data-testid="model-selector-trigger"]'),
+        document.querySelector('[data-testid="conversation-view"]'),
+        document.querySelector('[data-testid="conversation-list-sidebar"]'),
+        document.querySelector('[data-agent-composer-root]')
+      ];
+      for (var i = 0; i < candidates.length; i++) {
+        var el = candidates[i];
+        if (!el) continue;
+        var keys;
+        try { keys = Object.keys(el); } catch (_) { continue; }
+        var fiberKey = null;
+        for (var k = 0; k < keys.length; k++) {
+          if (keys[k].indexOf('__reactFiber') === 0) {
+            fiberKey = keys[k];
+            break;
+          }
+        }
+        if (!fiberKey) continue;
+        var fiber = el[fiberKey];
+        var guard = 0;
+        while (fiber && guard++ < 600) {
+          var props = fiber.memoizedProps;
+          if (props) {
+            if (props.value && props.value.store && typeof props.value.store.getState === 'function') {
+              cachedStore = props.value.store;
+              break;
+            }
+            if (props.store && typeof props.store.getState === 'function') {
+              cachedStore = props.store;
+              break;
+            }
+          }
+          fiber = fiber.return;
+        }
+        if (cachedStore) {
+          g.__AGY_REDUX_STORE__ = cachedStore;
           break;
         }
       }
-      if (!fiberKey) continue;
-      var fiber = el[fiberKey];
-      var guard = 0;
-      while (fiber && guard++ < 600) {
-        var props = fiber.memoizedProps;
-        if (props) {
-          if (props.value && props.value.store && typeof props.value.store.getState === 'function') {
-            cachedStore = props.value.store;
-            break;
-          }
-          if (props.store && typeof props.store.getState === 'function') {
-            cachedStore = props.store;
-            break;
-          }
-        }
-        fiber = fiber.return;
-      }
-      if (cachedStore) break;
     }
     if (cachedStore && !storeUnsub && typeof cachedStore.subscribe === 'function') {
       try {
