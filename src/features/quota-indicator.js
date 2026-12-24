@@ -14,6 +14,12 @@ function hashAccountString(raw) {
   return (h >>> 0).toString(16).padStart(8, '0');
 }
 
+function extractSlotFromUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  var m = rawUrl.match(/\/u\/(\d+)(?:\/|$)/);
+  return m ? m[1] : '';
+}
+
 function resolveQuotaAccountKey(state, doc) {
   var email = state && state.userStatus && typeof state.userStatus.email === 'string'
     ? state.userStatus.email.trim().toLowerCase()
@@ -24,8 +30,11 @@ function resolveQuotaAccountKey(state, doc) {
   var pathname = doc && doc.location && typeof doc.location.pathname === 'string'
     ? doc.location.pathname
     : '';
-  var slotMatch = pathname.match(/\/u\/(\d+)(?:\/|$)/);
-  return 'u:' + (slotMatch ? slotMatch[1] : '0');
+  var slot = extractSlotFromUrl(pathname);
+  if (!slot && doc && typeof doc.referrer === 'string') {
+    slot = extractSlotFromUrl(doc.referrer);
+  }
+  return 'u:' + (slot || '0');
 }
 
 function resolveAuthSessionEpoch(state) {
@@ -603,11 +612,6 @@ function formatAgeText(updatedAt) {
 function initQuotaIndicator(root) {
   var g = root || (typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : this));
   if (!g || g.__AGY_QUOTA_INDICATOR_INIT__) return;
-  try {
-    if (g.top && g.top !== g.self) return;
-  } catch (_) {
-    return;
-  }
   var doc = g.document || (typeof document !== 'undefined' ? document : null);
   if (!doc) return;
   g.__AGY_QUOTA_INDICATOR_INIT__ = true;

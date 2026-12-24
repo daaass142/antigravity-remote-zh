@@ -64,8 +64,8 @@ test('3. compiled UserScript has valid metadata, features, and v2.3.0 performanc
 
   assert.ok(script.startsWith('// ==UserScript==\n'), 'Must start with // ==UserScript==');
   assert.ok(script.includes('// ==/UserScript=='), 'Must contain // ==/UserScript==');
-  assert.match(script, /\/\/ @version\s+2\.8\.1/);
-  assert.ok(script.includes('var AGY_SCRIPT_VERSION = "2.8.1";'), 'Must inject AGY_SCRIPT_VERSION matching package.json');
+  assert.match(script, /\/\/ @version\s+2\.8\.2/);
+  assert.ok(script.includes('var AGY_SCRIPT_VERSION = "2.8.2";'), 'Must inject AGY_SCRIPT_VERSION matching package.json');
   assert.ok(script.includes('当前版本：v'), 'Must display version in userscript menu');
   assert.ok(script.includes('Debug 调试模式'), 'Must include Debug toggle in userscript menu');
   assert.match(script, /\/\/ @grant\s+GM_xmlhttpRequest/);
@@ -640,8 +640,62 @@ test('9. page title sync resolves session title from Redux/DOM and updates docum
   mockDoc.location.pathname = '/';
   mockDoc.querySelector = (sel) => (sel === '[data-testid="conversation-list-sidebar"]' ? convViewNode : null);
   mockWindow.__AGY_SYNC_PAGE_TITLE__();
-  assert.equal(mockDoc.title, DEFAULT_PAGE_TITLE);
-  assert.equal(typeof subscriber, 'function');
+  // 5) 沙箱 iframe 场景：iframe 通过 postMessage 上报会话标题，顶层校验来源后更新 document.title
+  const { isTrustedAgyMessageOrigin } = require(path.join(ROOT_DIR, 'src/features/page-title.js'));
+  assert.equal(isTrustedAgyMessageOrigin('https://antigravity.static.usercontent.goog'), true);
+  assert.equal(isTrustedAgyMessageOrigin('https://abc.usercontent.goog'), true);
+  assert.equal(isTrustedAgyMessageOrigin('https://antigravity.google.com'), true);
+  assert.equal(isTrustedAgyMessageOrigin('https://evil.example.com'), false);
+
+  const postedMessages = [];
+  const iframeDoc = {
+    title: '',
+    readyState: 'complete',
+    location: { pathname: '/' },
+    querySelector(sel) {
+      if (sel === '[data-testid="conversation-view"]') return convViewNode;
+      return null;
+    },
+    querySelectorAll() { return []; }
+  };
+  const iframeWin = {
+    document: iframeDoc,
+    top: { postMessage(msg, target) { postedMessages.push({ msg, target }); } },
+    addEventListener() {}
+  };
+  iframeWin.self = iframeWin;
+  currentState = stateActive;
+  initPageTitleSync(iframeWin);
+  iframeWin.__AGY_SYNC_PAGE_TITLE__();
+  assert.equal(postedMessages.length, 1);
+  assert.equal(postedMessages[0].msg.__agyZhMsg, 'SESSION_TITLE');
+  assert.equal(postedMessages[0].msg.title, '排查浏览器标题变谷歌反重力问题');
+
+  // 顶层空壳窗口收到可信 iframe 的 SESSION_TITLE 消息后更新标签页标题
+  let topMsgHandler = null;
+  const shellTopDoc = {
+    title: 'Google Antigravity',
+    readyState: 'complete',
+    location: { pathname: '/u/3/r/demo-v2' },
+    querySelector() { return null; },
+    querySelectorAll() { return []; }
+  };
+  const shellTopWin = {
+    document: shellTopDoc,
+    addEventListener(type, fn) { if (type === 'message') topMsgHandler = fn; }
+  };
+  shellTopWin.top = shellTopWin;
+  shellTopWin.self = shellTopWin;
+  initPageTitleSync(shellTopWin);
+  assert.equal(typeof topMsgHandler, 'function');
+
+  // 不可信来源必须被忽略
+  topMsgHandler({ origin: 'https://evil.example.com', data: { __agyZhMsg: 'SESSION_TITLE', title: '恶意标题' } });
+  assert.equal(shellTopDoc.title, 'Google Antigravity');
+
+  // 可信沙箱 iframe 来源应立即同步到顶层标题
+  topMsgHandler({ origin: 'https://antigravity.static.usercontent.goog', data: { __agyZhMsg: 'SESSION_TITLE', title: '沙箱会话标题' } });
+  assert.equal(shellTopDoc.title, '沙箱会话标题');
 });
 
 test('10. model quota indicator parses model-quota-panel DOM, Redux state, and switches groups by active model', () => {
@@ -830,10 +884,28 @@ test('10. model quota indicator parses model-quota-panel DOM, Redux state, and s
   assert.ok(acctA.startsWith('e:') && !acctA.includes('alice'));
   assert.equal(hashAccountString('alice@example.com').length, 8);
 
-  // Redux 尚未就绪时回退按 Google 多账号路径 /u/N 隔离
+  // Redux 尚未就绪时回退按 Google 多账号路径 /u/N 隔离（含沙箱 iframe 通过 referrer 兜底）
   assert.equal(resolveQuotaAccountKey(null, { location: { pathname: '/u/1/remote/abc' } }), 'u:1');
   assert.equal(resolveQuotaAccountKey(null, { location: { pathname: '/u/2/remote/abc' } }), 'u:2');
+  assert.equal(resolveQuotaAccountKey(null, { location: { pathname: '/' }, referrer: 'https://antigravity.google.com/u/3/r/demo-v2' }), 'u:3');
   assert.equal(resolveQuotaAccountKey(null, { location: { pathname: '/remote/abc' } }), 'u:0');
+
+  // 沙箱 iframe 中必须正常初始化用量模块（不能因 window.top !== window.self 而退出）
+  const { initQuotaIndicator } = require(path.join(ROOT_DIR, 'src/features/quota-indicator.js'));
+  const fakeIframeQuotaWin = {
+    top: {},
+    document: {
+      readyState: 'complete',
+      location: { pathname: '/' },
+      referrer: 'https://antigravity.google.com/u/3/r/demo-v2',
+      querySelector() { return null; },
+      querySelectorAll() { return []; }
+    }
+  };
+  fakeIframeQuotaWin.self = fakeIframeQuotaWin;
+  initQuotaIndicator(fakeIframeQuotaWin);
+  assert.equal(fakeIframeQuotaWin.__AGY_QUOTA_INDICATOR_INIT__, true);
+  assert.equal(fakeIframeQuotaWin.__AGY_QUOTA_DIAG__().accountKey, 'u:3');
 
   assert.equal(
     resolveAuthSessionEpoch({ authState: { accountSessionEpoch: 2, current: { context: { authSuccessCount: 3 } } } }),

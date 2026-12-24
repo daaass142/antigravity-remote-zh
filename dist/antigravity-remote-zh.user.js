@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Antigravity 远程控制网页全量汉化 (Remote Control 中文)
 // @namespace    https://antigravity.google/
-// @version      2.8.1
+// @version      2.8.2
 // @description  为 Google Antigravity Remote Control 手机端与桌面端网页界面（含 antigravity.static.usercontent.goog 沙箱 iframe）提供全量中文本地化、Google 翻译自动补全本地词典、标签页自动同步会话标题、当前模型 5 小时与周限额常驻展示、模型右侧 Git 分支展示与搜索复制、菜单描述自动换行及界面精简优化；兼容 iOS Safari（拦截 100 / Userscripts / Stay）与 Tampermonkey。
 // @author       antigravity-zh-auto
 // @license      MIT
@@ -24,7 +24,7 @@
 (function () {
   'use strict';
 
-  var AGY_SCRIPT_VERSION = "2.8.1";
+  var AGY_SCRIPT_VERSION = "2.8.2";
 
   var I18N_DATA = {
     "exact": {
@@ -11139,6 +11139,12 @@
     return (h >>> 0).toString(16).padStart(8, '0');
   }
 
+  function extractSlotFromUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return '';
+    var m = rawUrl.match(/\/u\/(\d+)(?:\/|$)/);
+    return m ? m[1] : '';
+  }
+
   function resolveQuotaAccountKey(state, doc) {
     var email = state && state.userStatus && typeof state.userStatus.email === 'string'
       ? state.userStatus.email.trim().toLowerCase()
@@ -11149,8 +11155,11 @@
     var pathname = doc && doc.location && typeof doc.location.pathname === 'string'
       ? doc.location.pathname
       : '';
-    var slotMatch = pathname.match(/\/u\/(\d+)(?:\/|$)/);
-    return 'u:' + (slotMatch ? slotMatch[1] : '0');
+    var slot = extractSlotFromUrl(pathname);
+    if (!slot && doc && typeof doc.referrer === 'string') {
+      slot = extractSlotFromUrl(doc.referrer);
+    }
+    return 'u:' + (slot || '0');
   }
 
   function resolveAuthSessionEpoch(state) {
@@ -11728,11 +11737,6 @@
   function initQuotaIndicator(root) {
     var g = root || (typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : this));
     if (!g || g.__AGY_QUOTA_INDICATOR_INIT__) return;
-    try {
-      if (g.top && g.top !== g.self) return;
-    } catch (_) {
-      return;
-    }
     var doc = g.document || (typeof document !== 'undefined' ? document : null);
     if (!doc) return;
     g.__AGY_QUOTA_INDICATOR_INIT__ = true;
@@ -12903,23 +12907,34 @@
     return extractConversationTitleFromDom(doc, cascadeId);
   }
 
+  var TRUSTED_AGY_ORIGIN_REGEX = /^https:\/\/([a-z0-9-]+\.)*(?:usercontent\.goog|antigravity\.google(?:\.com)?)$/i;
+
+  function isTrustedAgyMessageOrigin(origin) {
+    if (!origin || typeof origin !== 'string') return false;
+    return TRUSTED_AGY_ORIGIN_REGEX.test(origin);
+  }
+
   function initPageTitleSync(root) {
     var g = root || (typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : this));
     if (!g || g.__AGY_PAGE_TITLE_SYNC_INIT__) return;
-    try {
-      if (g.top && g.top !== g.self) return;
-    } catch (_) {
-      return;
-    }
     var doc = g.document || (typeof document !== 'undefined' ? document : null);
     if (!doc) return;
     g.__AGY_PAGE_TITLE_SYNC_INIT__ = true;
+
+    var isTopFrame = true;
+    try {
+      isTopFrame = !g.top || g.top === g.self;
+    } catch (_) {
+      isTopFrame = false;
+    }
 
     var defaultTitle = DEFAULT_PAGE_TITLE;
     var cachedStore = null;
     var storeUnsub = null;
     var syncTimer = null;
     var lastAppliedTitle = null;
+    var lastPostedTitle = null;
+    var remoteIframeTitle = '';
     var titleObserver = null;
     var bodyObserver = null;
     var lastPathname = doc.location ? doc.location.pathname : '';
@@ -12991,10 +13006,32 @@
       return cachedStore;
     }
 
+    function postTitleToTop(sessionTitle) {
+      if (isTopFrame) return;
+      var next = sessionTitle || '';
+      if (lastPostedTitle === next) return;
+      lastPostedTitle = next;
+      try {
+        if (g.top && typeof g.top.postMessage === 'function') {
+          g.top.postMessage({ __agyZhMsg: 'SESSION_TITLE', title: next }, '*');
+          if (g.__AGY_DEBUG_ENABLED__ && typeof g.__AGY_DEBUG_LOG__ === 'function') {
+            g.__AGY_DEBUG_LOG__('title', 'iframe 上报会话标题至顶层', next || '(空)');
+          }
+        }
+      } catch (_) {}
+    }
+
     function applyTitleNow() {
       var store = findReduxStore();
       var state = store ? store.getState() : null;
-      var sessionTitle = resolveSessionPageTitle(state, doc);
+      var localSessionTitle = resolveSessionPageTitle(state, doc);
+
+      if (!isTopFrame) {
+        postTitleToTop(localSessionTitle);
+        return;
+      }
+
+      var sessionTitle = localSessionTitle || remoteIframeTitle;
       var targetTitle = sessionTitle || defaultTitle;
 
       if (sessionTitle) {
@@ -13055,7 +13092,7 @@
 
     function startObservers() {
       var MO = g.MutationObserver || (typeof MutationObserver !== 'undefined' ? MutationObserver : null);
-      if (MO && doc.head && !titleObserver) {
+      if (isTopFrame && MO && doc.head && !titleObserver) {
         var titleNode = doc.querySelector('title');
         if (titleNode) {
           titleObserver = new MO(function () {
@@ -13067,6 +13104,23 @@
             titleObserver.observe(titleNode, { childList: true, characterData: true, subtree: true });
           } catch (_) {}
         }
+      }
+
+      if (typeof g.addEventListener === 'function') {
+        g.addEventListener('message', function (ev) {
+          if (!ev || !ev.data || typeof ev.data !== 'object') return;
+          if (ev.origin && !isTrustedAgyMessageOrigin(ev.origin)) return;
+          if (isTopFrame && ev.data.__agyZhMsg === 'SESSION_TITLE') {
+            var nextRemote = typeof ev.data.title === 'string' ? cleanSessionTitle(ev.data.title) : '';
+            if (remoteIframeTitle !== nextRemote) {
+              remoteIframeTitle = nextRemote;
+              applyTitleNow();
+            }
+          } else if (!isTopFrame && ev.data.__agyZhMsg === 'SESSION_TITLE_PING') {
+            lastPostedTitle = null;
+            applyTitleNow();
+          }
+        });
       }
 
       if (doc.body && !bodyObserver) {
@@ -13098,7 +13152,19 @@
       }
 
       scheduleSync(150);
-      setTimeout(function () { scheduleSync(0); }, 800);
+      setTimeout(function () {
+        scheduleSync(0);
+        if (isTopFrame && typeof doc.querySelectorAll === 'function') {
+          var frames = doc.querySelectorAll('iframe');
+          for (var fi = 0; fi < frames.length; fi++) {
+            try {
+              if (frames[fi].contentWindow) {
+                frames[fi].contentWindow.postMessage({ __agyZhMsg: 'SESSION_TITLE_PING' }, '*');
+              }
+            } catch (_) {}
+          }
+        }
+      }, 800);
       setTimeout(function () { scheduleSync(0); }, 2200);
     }
 
@@ -13242,6 +13308,59 @@
     }
     g.__AGY_COLLECT_DIAGNOSTICS__ = collectDiagnostics;
 
+    // 跨 iframe 诊断桥：顶层点“查看诊断”时可一并汇总沙箱 iframe 内的真实状态
+    var pendingDiagListeners = [];
+    if (typeof g.addEventListener === 'function') {
+      g.addEventListener('message', function (ev) {
+        if (!ev || !ev.data || typeof ev.data !== 'object') return;
+        if (ev.origin && !/^https:\/\/([a-z0-9-]+\.)*(?:usercontent\.goog|antigravity\.google(?:\.com)?)$/i.test(ev.origin)) return;
+        if (!isTopFrame && ev.data.__agyZhMsg === 'DIAG_REQ') {
+          try {
+            if (g.top && typeof g.top.postMessage === 'function') {
+              g.top.postMessage({
+                __agyZhMsg: 'DIAG_RES',
+                reqId: ev.data.reqId,
+                diag: collectDiagnostics()
+              }, '*');
+            }
+          } catch (_) {}
+        } else if (isTopFrame && ev.data.__agyZhMsg === 'DIAG_RES' && ev.data.diag) {
+          for (var i = 0; i < pendingDiagListeners.length; i++) {
+            try { pendingDiagListeners[i](ev.data.reqId, ev.data.diag); } catch (_) {}
+          }
+        }
+      });
+    }
+
+    function collectAllFramesDiagnostics(callback) {
+      var topDiag = collectDiagnostics();
+      var iframeDiags = [];
+      var frames = (isTopFrame && typeof document !== 'undefined' && document.querySelectorAll)
+        ? document.querySelectorAll('iframe')
+        : [];
+      if (!frames || !frames.length) {
+        callback(topDiag, iframeDiags);
+        return;
+      }
+      var reqId = 'd_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+      var handler = function (id, diag) {
+        if (id === reqId) iframeDiags.push(diag);
+      };
+      pendingDiagListeners.push(handler);
+      for (var i = 0; i < frames.length; i++) {
+        try {
+          if (frames[i].contentWindow) {
+            frames[i].contentWindow.postMessage({ __agyZhMsg: 'DIAG_REQ', reqId: reqId }, '*');
+          }
+        } catch (_) {}
+      }
+      setTimeout(function () {
+        var idx = pendingDiagListeners.indexOf(handler);
+        if (idx !== -1) pendingDiagListeners.splice(idx, 1);
+        callback(topDiag, iframeDiags);
+      }, 180);
+    }
+
     function setStoredAndReload(key, nextValue) {
       try {
         if (typeof GM_setValue === 'function') {
@@ -13265,18 +13384,27 @@
         if (typeof GM_registerMenuCommand !== 'function') return;
 
         GM_registerMenuCommand('📌 当前版本：v' + SCRIPT_VERSION + '（查看诊断）', function () {
-          var diag = collectDiagnostics();
-          try { console.info('[AGY-ZH v' + SCRIPT_VERSION + ' 诊断信息]', diag); } catch (_) {}
-          var lines = [
-            'Antigravity 远程控制汉化 v' + SCRIPT_VERSION,
-            'Debug 模式：' + (diag.debugEnabled ? '已开启' : '已关闭') + ' | Redux：' + (diag.hasSharedReduxStore ? '已连接' : '未连接'),
-            'DOM 总线订阅：' + diag.domBusListeners + ' 个 | 翻译缓存：' + diag.autoTranslateCachedCount + ' 条'
-          ];
-          if (diag.quota) {
-            lines.push('用量账号：' + diag.quota.accountKey + ' | 来源：' + (diag.quota.source || '无'));
-          }
-          lines.push('详细 JSON 已打印至浏览器控制台（F12）');
-          showCornerToast(lines.join('\n'));
+          collectAllFramesDiagnostics(function (diag, iframeDiags) {
+            var activeDiag = diag;
+            for (var i = 0; i < iframeDiags.length; i++) {
+              if (iframeDiags[i] && iframeDiags[i].hasSharedReduxStore) {
+                activeDiag = iframeDiags[i];
+                break;
+              }
+            }
+            var report = iframeDiags.length ? { top: diag, iframes: iframeDiags } : diag;
+            try { console.info('[AGY-ZH v' + SCRIPT_VERSION + ' 诊断信息]', report); } catch (_) {}
+            var lines = [
+              'Antigravity 远程控制汉化 v' + SCRIPT_VERSION + (activeDiag.frame === 'iframe' ? ' (沙箱 iframe)' : ''),
+              'Debug 模式：' + (diag.debugEnabled ? '已开启' : '已关闭') + ' | Redux：' + (activeDiag.hasSharedReduxStore ? '已连接' : '未连接'),
+              'DOM 总线订阅：' + activeDiag.domBusListeners + ' 个 | 翻译缓存：' + activeDiag.autoTranslateCachedCount + ' 条'
+            ];
+            if (activeDiag.quota) {
+              lines.push('用量账号：' + activeDiag.quota.accountKey + ' | 来源：' + (activeDiag.quota.source || '无'));
+            }
+            lines.push('详细 JSON 已打印至浏览器控制台（F12）');
+            showCornerToast(lines.join('\n'));
+          });
         });
 
         if (enabled) {

@@ -194,23 +194,34 @@ function resolveSessionPageTitle(state, doc) {
   return extractConversationTitleFromDom(doc, cascadeId);
 }
 
+var TRUSTED_AGY_ORIGIN_REGEX = /^https:\/\/([a-z0-9-]+\.)*(?:usercontent\.goog|antigravity\.google(?:\.com)?)$/i;
+
+function isTrustedAgyMessageOrigin(origin) {
+  if (!origin || typeof origin !== 'string') return false;
+  return TRUSTED_AGY_ORIGIN_REGEX.test(origin);
+}
+
 function initPageTitleSync(root) {
   var g = root || (typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : this));
   if (!g || g.__AGY_PAGE_TITLE_SYNC_INIT__) return;
-  try {
-    if (g.top && g.top !== g.self) return;
-  } catch (_) {
-    return;
-  }
   var doc = g.document || (typeof document !== 'undefined' ? document : null);
   if (!doc) return;
   g.__AGY_PAGE_TITLE_SYNC_INIT__ = true;
+
+  var isTopFrame = true;
+  try {
+    isTopFrame = !g.top || g.top === g.self;
+  } catch (_) {
+    isTopFrame = false;
+  }
 
   var defaultTitle = DEFAULT_PAGE_TITLE;
   var cachedStore = null;
   var storeUnsub = null;
   var syncTimer = null;
   var lastAppliedTitle = null;
+  var lastPostedTitle = null;
+  var remoteIframeTitle = '';
   var titleObserver = null;
   var bodyObserver = null;
   var lastPathname = doc.location ? doc.location.pathname : '';
@@ -282,10 +293,32 @@ function initPageTitleSync(root) {
     return cachedStore;
   }
 
+  function postTitleToTop(sessionTitle) {
+    if (isTopFrame) return;
+    var next = sessionTitle || '';
+    if (lastPostedTitle === next) return;
+    lastPostedTitle = next;
+    try {
+      if (g.top && typeof g.top.postMessage === 'function') {
+        g.top.postMessage({ __agyZhMsg: 'SESSION_TITLE', title: next }, '*');
+        if (g.__AGY_DEBUG_ENABLED__ && typeof g.__AGY_DEBUG_LOG__ === 'function') {
+          g.__AGY_DEBUG_LOG__('title', 'iframe 上报会话标题至顶层', next || '(空)');
+        }
+      }
+    } catch (_) {}
+  }
+
   function applyTitleNow() {
     var store = findReduxStore();
     var state = store ? store.getState() : null;
-    var sessionTitle = resolveSessionPageTitle(state, doc);
+    var localSessionTitle = resolveSessionPageTitle(state, doc);
+
+    if (!isTopFrame) {
+      postTitleToTop(localSessionTitle);
+      return;
+    }
+
+    var sessionTitle = localSessionTitle || remoteIframeTitle;
     var targetTitle = sessionTitle || defaultTitle;
 
     if (sessionTitle) {
@@ -346,7 +379,7 @@ function initPageTitleSync(root) {
 
   function startObservers() {
     var MO = g.MutationObserver || (typeof MutationObserver !== 'undefined' ? MutationObserver : null);
-    if (MO && doc.head && !titleObserver) {
+    if (isTopFrame && MO && doc.head && !titleObserver) {
       var titleNode = doc.querySelector('title');
       if (titleNode) {
         titleObserver = new MO(function () {
@@ -358,6 +391,23 @@ function initPageTitleSync(root) {
           titleObserver.observe(titleNode, { childList: true, characterData: true, subtree: true });
         } catch (_) {}
       }
+    }
+
+    if (typeof g.addEventListener === 'function') {
+      g.addEventListener('message', function (ev) {
+        if (!ev || !ev.data || typeof ev.data !== 'object') return;
+        if (ev.origin && !isTrustedAgyMessageOrigin(ev.origin)) return;
+        if (isTopFrame && ev.data.__agyZhMsg === 'SESSION_TITLE') {
+          var nextRemote = typeof ev.data.title === 'string' ? cleanSessionTitle(ev.data.title) : '';
+          if (remoteIframeTitle !== nextRemote) {
+            remoteIframeTitle = nextRemote;
+            applyTitleNow();
+          }
+        } else if (!isTopFrame && ev.data.__agyZhMsg === 'SESSION_TITLE_PING') {
+          lastPostedTitle = null;
+          applyTitleNow();
+        }
+      });
     }
 
     if (doc.body && !bodyObserver) {
@@ -389,7 +439,19 @@ function initPageTitleSync(root) {
     }
 
     scheduleSync(150);
-    setTimeout(function () { scheduleSync(0); }, 800);
+    setTimeout(function () {
+      scheduleSync(0);
+      if (isTopFrame && typeof doc.querySelectorAll === 'function') {
+        var frames = doc.querySelectorAll('iframe');
+        for (var fi = 0; fi < frames.length; fi++) {
+          try {
+            if (frames[fi].contentWindow) {
+              frames[fi].contentWindow.postMessage({ __agyZhMsg: 'SESSION_TITLE_PING' }, '*');
+            }
+          } catch (_) {}
+        }
+      }
+    }, 800);
     setTimeout(function () { scheduleSync(0); }, 2200);
   }
 
@@ -406,6 +468,7 @@ function initPageTitleSync(root) {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     DEFAULT_PAGE_TITLE: DEFAULT_PAGE_TITLE,
+    isTrustedAgyMessageOrigin: isTrustedAgyMessageOrigin,
     cleanSessionTitle: cleanSessionTitle,
     extractConversationIdFromPath: extractConversationIdFromPath,
     extractActiveCascadeId: extractActiveCascadeId,

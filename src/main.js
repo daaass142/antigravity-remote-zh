@@ -129,6 +129,59 @@ function bootstrapAntigravityZh(i18nData) {
   }
   g.__AGY_COLLECT_DIAGNOSTICS__ = collectDiagnostics;
 
+  // 跨 iframe 诊断桥：顶层点“查看诊断”时可一并汇总沙箱 iframe 内的真实状态
+  var pendingDiagListeners = [];
+  if (typeof g.addEventListener === 'function') {
+    g.addEventListener('message', function (ev) {
+      if (!ev || !ev.data || typeof ev.data !== 'object') return;
+      if (ev.origin && !/^https:\/\/([a-z0-9-]+\.)*(?:usercontent\.goog|antigravity\.google(?:\.com)?)$/i.test(ev.origin)) return;
+      if (!isTopFrame && ev.data.__agyZhMsg === 'DIAG_REQ') {
+        try {
+          if (g.top && typeof g.top.postMessage === 'function') {
+            g.top.postMessage({
+              __agyZhMsg: 'DIAG_RES',
+              reqId: ev.data.reqId,
+              diag: collectDiagnostics()
+            }, '*');
+          }
+        } catch (_) {}
+      } else if (isTopFrame && ev.data.__agyZhMsg === 'DIAG_RES' && ev.data.diag) {
+        for (var i = 0; i < pendingDiagListeners.length; i++) {
+          try { pendingDiagListeners[i](ev.data.reqId, ev.data.diag); } catch (_) {}
+        }
+      }
+    });
+  }
+
+  function collectAllFramesDiagnostics(callback) {
+    var topDiag = collectDiagnostics();
+    var iframeDiags = [];
+    var frames = (isTopFrame && typeof document !== 'undefined' && document.querySelectorAll)
+      ? document.querySelectorAll('iframe')
+      : [];
+    if (!frames || !frames.length) {
+      callback(topDiag, iframeDiags);
+      return;
+    }
+    var reqId = 'd_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+    var handler = function (id, diag) {
+      if (id === reqId) iframeDiags.push(diag);
+    };
+    pendingDiagListeners.push(handler);
+    for (var i = 0; i < frames.length; i++) {
+      try {
+        if (frames[i].contentWindow) {
+          frames[i].contentWindow.postMessage({ __agyZhMsg: 'DIAG_REQ', reqId: reqId }, '*');
+        }
+      } catch (_) {}
+    }
+    setTimeout(function () {
+      var idx = pendingDiagListeners.indexOf(handler);
+      if (idx !== -1) pendingDiagListeners.splice(idx, 1);
+      callback(topDiag, iframeDiags);
+    }, 180);
+  }
+
   function setStoredAndReload(key, nextValue) {
     try {
       if (typeof GM_setValue === 'function') {
@@ -152,18 +205,27 @@ function bootstrapAntigravityZh(i18nData) {
       if (typeof GM_registerMenuCommand !== 'function') return;
 
       GM_registerMenuCommand('📌 当前版本：v' + SCRIPT_VERSION + '（查看诊断）', function () {
-        var diag = collectDiagnostics();
-        try { console.info('[AGY-ZH v' + SCRIPT_VERSION + ' 诊断信息]', diag); } catch (_) {}
-        var lines = [
-          'Antigravity 远程控制汉化 v' + SCRIPT_VERSION,
-          'Debug 模式：' + (diag.debugEnabled ? '已开启' : '已关闭') + ' | Redux：' + (diag.hasSharedReduxStore ? '已连接' : '未连接'),
-          'DOM 总线订阅：' + diag.domBusListeners + ' 个 | 翻译缓存：' + diag.autoTranslateCachedCount + ' 条'
-        ];
-        if (diag.quota) {
-          lines.push('用量账号：' + diag.quota.accountKey + ' | 来源：' + (diag.quota.source || '无'));
-        }
-        lines.push('详细 JSON 已打印至浏览器控制台（F12）');
-        showCornerToast(lines.join('\n'));
+        collectAllFramesDiagnostics(function (diag, iframeDiags) {
+          var activeDiag = diag;
+          for (var i = 0; i < iframeDiags.length; i++) {
+            if (iframeDiags[i] && iframeDiags[i].hasSharedReduxStore) {
+              activeDiag = iframeDiags[i];
+              break;
+            }
+          }
+          var report = iframeDiags.length ? { top: diag, iframes: iframeDiags } : diag;
+          try { console.info('[AGY-ZH v' + SCRIPT_VERSION + ' 诊断信息]', report); } catch (_) {}
+          var lines = [
+            'Antigravity 远程控制汉化 v' + SCRIPT_VERSION + (activeDiag.frame === 'iframe' ? ' (沙箱 iframe)' : ''),
+            'Debug 模式：' + (diag.debugEnabled ? '已开启' : '已关闭') + ' | Redux：' + (activeDiag.hasSharedReduxStore ? '已连接' : '未连接'),
+            'DOM 总线订阅：' + activeDiag.domBusListeners + ' 个 | 翻译缓存：' + activeDiag.autoTranslateCachedCount + ' 条'
+          ];
+          if (activeDiag.quota) {
+            lines.push('用量账号：' + activeDiag.quota.accountKey + ' | 来源：' + (activeDiag.quota.source || '无'));
+          }
+          lines.push('详细 JSON 已打印至浏览器控制台（F12）');
+          showCornerToast(lines.join('\n'));
+        });
       });
 
       if (enabled) {
