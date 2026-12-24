@@ -64,7 +64,7 @@ test('3. compiled UserScript has valid metadata, features, and v2.3.0 performanc
 
   assert.ok(script.startsWith('// ==UserScript==\n'), 'Must start with // ==UserScript==');
   assert.ok(script.includes('// ==/UserScript=='), 'Must contain // ==/UserScript==');
-  assert.match(script, /\/\/ @version\s+2\.6\.0/);
+  assert.match(script, /\/\/ @version\s+2\.7\.0/);
   assert.match(script, /\/\/ @grant\s+GM_xmlhttpRequest/);
   assert.match(script, /\/\/ @connect\s+translate\.googleapis\.com/);
   assert.match(script, /\/\/ @license\s+MIT/);
@@ -81,6 +81,8 @@ test('3. compiled UserScript has valid metadata, features, and v2.3.0 performanc
   assert.ok(script.includes('trajectorySummaries'), 'Must include Redux trajectorySummaries integration');
   assert.ok(script.includes('repoInfoApi'), 'Must include Redux repoInfoApi fallback');
   assert.ok(script.includes('initPageTitleSync'), 'Must include page title sync feature');
+  assert.ok(script.includes('agy-quota-badge'), 'Must include agy-quota-badge');
+  assert.ok(script.includes('agy-quota-popover'), 'Must include agy-quota-popover');
 
   assert.ok(script.includes('observer.takeRecords()'), 'Must use observer.takeRecords()');
   assert.ok(script.includes('[data-markdown-root]'), 'Must skip [data-markdown-root] streaming text');
@@ -625,4 +627,144 @@ test('9. page title sync resolves session title from Redux/DOM and updates docum
   mockWindow.__AGY_SYNC_PAGE_TITLE__();
   assert.equal(mockDoc.title, DEFAULT_PAGE_TITLE);
   assert.equal(typeof subscriber, 'function');
+});
+
+test('10. model quota indicator parses model-quota-panel DOM, Redux state, and switches groups by active model', () => {
+  const {
+    normalizeQuotaGroupKey,
+    getQuotaLevelColor,
+    parseQuotaPanelDom,
+    extractQuotaFromReduxState,
+    mergeQuotaSnapshots,
+    detectCurrentModelInfo
+  } = require(path.join(ROOT_DIR, 'src/features/quota-indicator.js'));
+
+  assert.equal(normalizeQuotaGroupKey('Gemini 模型'), 'gemini');
+  assert.equal(normalizeQuotaGroupKey('Gemini 3.1 Pro (High)'), 'gemini');
+  assert.equal(normalizeQuotaGroupKey('Gemini Neon (High)'), 'gemini');
+  assert.equal(normalizeQuotaGroupKey('Claude 与 GPT 模型'), 'claudeGpt');
+  assert.equal(normalizeQuotaGroupKey('Claude Sonnet 4.5'), 'claudeGpt');
+  assert.equal(normalizeQuotaGroupKey('GPT-5.2'), 'claudeGpt');
+
+  assert.equal(getQuotaLevelColor(86), '#10b981');
+  assert.equal(getQuotaLevelColor(49), '#f59e0b');
+  assert.equal(getQuotaLevelColor(12), '#ef4444');
+
+  // 1) 精确模拟用户提供的 [data-testid="model-quota-panel"] DOM 结构（含中文文案与 SVG 进度环）
+  function makeLimitRow(labelText, pctText, resetText, dashArray, dashOffset) {
+    const spans = [
+      { textContent: labelText, childElementCount: 0 },
+      { textContent: pctText, childElementCount: 0 }
+    ];
+    if (resetText) spans.push({ textContent: resetText, childElementCount: 0 });
+    return {
+      textContent: `${labelText} ${pctText} ${resetText || ''}`,
+      querySelectorAll(sel) { return sel === 'span' ? spans : []; },
+      querySelector(sel) {
+        if (sel === '[data-testid="quota-progress-circle"]' && dashArray !== undefined) {
+          return {
+            getAttribute(a) {
+              if (a === 'stroke-dasharray') return String(dashArray);
+              if (a === 'stroke-dashoffset') return String(dashOffset);
+              return null;
+            }
+          };
+        }
+        return null;
+      }
+    };
+  }
+
+  function makeGroup(headerText, rows) {
+    const header = { textContent: headerText };
+    return {
+      firstElementChild: header,
+      children: [header, ...rows],
+      querySelector(sel) { return sel === '[role="presentation"]' ? header : null; }
+    };
+  }
+
+  const mockPanel = {
+    querySelectorAll(sel) {
+      if (sel !== '[role="group"]') return [];
+      return [
+        makeGroup('Gemini 模型', [
+          makeLimitRow('周限额', '剩余 86%', '6 天 22 小时后重置', 81.68140899333463, 11.454578340594054),
+          makeLimitRow('5 小时限额', '剩余 49%', '3 小时 49 分钟后重置', 81.68140899333463, 41.56256080158845)
+        ]),
+        makeGroup('Claude 与 GPT 模型', [
+          makeLimitRow('周限额', '剩余 50%', '3 天 5 小时后重置', 81.68140899333463, 40.840704496667314),
+          makeLimitRow('5 小时限额', '剩余 100%', '', 81.68140899333463, 0)
+        ])
+      ];
+    }
+  };
+
+  const parsed = parseQuotaPanelDom(mockPanel);
+  assert.ok(parsed);
+  assert.equal(parsed.groups.gemini.weekly.remaining, 86);
+  assert.equal(parsed.groups.gemini.weekly.resetText, '6 天 22 小时后重置');
+  assert.equal(parsed.groups.gemini.fiveHour.remaining, 49);
+  assert.equal(parsed.groups.gemini.fiveHour.resetText, '3 小时 49 分钟后重置');
+  assert.equal(parsed.groups.claudeGpt.weekly.remaining, 50);
+  assert.equal(parsed.groups.claudeGpt.weekly.resetText, '3 天 5 小时后重置');
+  assert.equal(parsed.groups.claudeGpt.fiveHour.remaining, 100);
+  assert.equal(parsed.groups.claudeGpt.fiveHour.resetText, '');
+
+  // 2) 当文案不含百分比时，能从 SVG stroke-dasharray / stroke-dashoffset 准确反推百分比
+  const svgOnlyPanel = {
+    querySelectorAll(sel) {
+      if (sel !== '[role="group"]') return [];
+      return [
+        makeGroup('Gemini models', [
+          makeLimitRow('5-hour limit', '', '', 81.68140899333463, 41.56256080158845)
+        ])
+      ];
+    }
+  };
+  const parsedSvg = parseQuotaPanelDom(svgOnlyPanel);
+  assert.equal(parsedSvg.groups.gemini.fiveHour.remaining, 49);
+
+  // 3) 从 Redux 状态提取模型配额并与现有快照智能合并
+  const mockReduxState = {
+    userQuotaApi: {
+      queries: {
+        q1: {
+          data: {
+            quotaGroups: [
+              {
+                displayName: 'Gemini Models',
+                fiveHourLimit: { remainingFraction: 0.42 },
+                weeklyLimit: { remainingFraction: 0.85 }
+              },
+              {
+                displayName: 'Claude & GPT Models',
+                fiveHourLimit: { remainingFraction: 0.95 }
+              }
+            ]
+          }
+        }
+      }
+    }
+  };
+  const fromRedux = extractQuotaFromReduxState(mockReduxState);
+  assert.ok(fromRedux);
+  assert.equal(fromRedux.groups.gemini.fiveHour.remaining, 42);
+  assert.equal(fromRedux.groups.gemini.weekly.remaining, 85);
+  assert.equal(fromRedux.groups.claudeGpt.fiveHour.remaining, 95);
+
+  const merged = mergeQuotaSnapshots(parsed, fromRedux);
+  assert.equal(merged.groups.gemini.fiveHour.remaining, 42);
+  assert.equal(merged.groups.claudeGpt.weekly.remaining, 50, 'Partial incoming update must preserve existing weekly limit');
+
+  // 4) 根据模型选择器文本自动切换对应配额分组
+  const geminiModel = detectCurrentModelInfo({
+    querySelector: () => ({ textContent: 'Gemini 3.1 Pro (High)' })
+  });
+  assert.equal(geminiModel.groupKey, 'gemini');
+
+  const claudeModel = detectCurrentModelInfo({
+    querySelector: () => ({ textContent: 'Claude Opus 4.6' })
+  });
+  assert.equal(claudeModel.groupKey, 'claudeGpt');
 });

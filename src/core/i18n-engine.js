@@ -307,7 +307,9 @@ function startI18nRuntime(root) {
     'conversation-title': 1,
     'conversation-header-title': 1,
     'agy-branch-badge': 1,
-    'agy-branch-popover': 1
+    'agy-branch-popover': 1,
+    'agy-quota-badge': 1,
+    'agy-quota-popover': 1
   };
   var CONTENT_CLASSES = {
     'prose': 1,

@@ -1,0 +1,998 @@
+// 在模型选择器旁常驻展示当前模型的 5 小时限额与周限额，点击可查看全部模型分组详情
+var QUOTA_STORAGE_KEY = 'agy_remote_zh_quota_v1';
+var QUOTA_BADGE_TEST_ID = 'agy-quota-badge';
+var QUOTA_POPOVER_TEST_ID = 'agy-quota-popover';
+
+function normalizeQuotaGroupKey(rawLabel) {
+  if (!rawLabel || typeof rawLabel !== 'string') return '';
+  var lower = rawLabel.toLowerCase();
+  if (/\b(?:claude|sonnet|opus|haiku|gpt|openai|chatgpt|o[134])\b/.test(lower)) {
+    return 'claudeGpt';
+  }
+  if (/\b(?:gemini|neon|carbon|helium|hydrogen|orchestrator|flash|pro|ultra)\b/.test(lower)) {
+    return 'gemini';
+  }
+  return '';
+}
+
+function getQuotaGroupDisplayName(groupKey) {
+  return groupKey === 'claudeGpt' ? 'Claude 与 GPT 模型' : 'Gemini 模型';
+}
+
+function clampPercent(val) {
+  if (typeof val !== 'number' || !isFinite(val)) return null;
+  var rounded = Math.round(val);
+  if (rounded < 0) return 0;
+  if (rounded > 100) return 100;
+  return rounded;
+}
+
+function getQuotaLevelColor(percent) {
+  if (typeof percent !== 'number' || !isFinite(percent)) return '#71717a';
+  if (percent < 20) return '#ef4444';
+  if (percent < 50) return '#f59e0b';
+  return '#10b981';
+}
+
+function parsePercentFromTextOrSvg(rowEl) {
+  if (!rowEl) return null;
+  var text = typeof rowEl.textContent === 'string' ? rowEl.textContent : '';
+  var m = text.match(/(\d+(?:\.\d+)?)\s*%/);
+  if (m) {
+    return clampPercent(parseFloat(m[1]));
+  }
+  if (typeof rowEl.querySelector === 'function') {
+    var circle = rowEl.querySelector('[data-testid="quota-progress-circle"]');
+    if (circle && typeof circle.getAttribute === 'function') {
+      var dashArray = parseFloat(circle.getAttribute('stroke-dasharray') || '');
+      var dashOffset = parseFloat(circle.getAttribute('stroke-dashoffset') || '');
+      if (isFinite(dashArray) && dashArray > 0 && isFinite(dashOffset)) {
+        return clampPercent((1 - dashOffset / dashArray) * 100);
+      }
+    }
+  }
+  return null;
+}
+
+function parseResetTextFromRow(rowEl) {
+  if (!rowEl) return '';
+  if (typeof rowEl.querySelectorAll === 'function') {
+    var spans = rowEl.querySelectorAll('span');
+    for (var i = 0; i < spans.length; i++) {
+      var s = spans[i];
+      if (!s || (s.childElementCount && s.childElementCount > 0)) continue;
+      var txt = (s.textContent || '').replace(/\s+/g, ' ').trim();
+      if (/后重置|Resets?\s+in|refresh\s+in/i.test(txt)) {
+        return txt;
+      }
+    }
+  }
+  var full = (rowEl.textContent || '').replace(/\s+/g, ' ').trim();
+  var zhMatch = full.match(/([^%]*?后重置)/);
+  if (zhMatch) return zhMatch[1].trim();
+  var enMatch = full.match(/(Resets?\s+in\s+.+)$/i);
+  if (enMatch) return enMatch[1].trim();
+  return '';
+}
+
+// 从原生 [data-testid="model-quota-panel"] DOM 解析双分组的 5 小时限额与周限额
+function parseQuotaPanelDom(panelEl) {
+  if (!panelEl || typeof panelEl.querySelectorAll !== 'function') return null;
+  var groups = panelEl.querySelectorAll('[role="group"]');
+  if (!groups || !groups.length) return null;
+
+  var result = {};
+  var foundAny = false;
+
+  for (var i = 0; i < groups.length; i++) {
+    var group = groups[i];
+    if (!group) continue;
+    var headerEl = typeof group.querySelector === 'function' ? group.querySelector('[role="presentation"]') : null;
+    if (!headerEl) headerEl = group.firstElementChild;
+    var headerText = headerEl && headerEl.textContent ? headerEl.textContent.replace(/\s+/g, ' ').trim() : '';
+    var groupKey = normalizeQuotaGroupKey(headerText);
+    if (!groupKey) continue;
+
+    var entry = result[groupKey] || {
+      label: headerText || getQuotaGroupDisplayName(groupKey),
+      fiveHour: null,
+      weekly: null
+    };
+
+    var children = group.children || [];
+    for (var c = 0; c < children.length; c++) {
+      var row = children[c];
+      if (!row || row === headerEl) continue;
+      var rowText = (row.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!rowText) continue;
+
+      var kind = '';
+      if (/5\s*小时限额|5[\s-]*hour/i.test(rowText)) {
+        kind = 'fiveHour';
+      } else if (/周限额|Weekly/i.test(rowText)) {
+        kind = 'weekly';
+      }
+      if (!kind) continue;
+
+      var remaining = parsePercentFromTextOrSvg(row);
+      if (remaining === null) continue;
+
+      entry[kind] = {
+        remaining: remaining,
+        resetText: parseResetTextFromRow(row)
+      };
+      foundAny = true;
+    }
+
+    if (entry.fiveHour || entry.weekly) {
+      result[groupKey] = entry;
+    }
+  }
+
+  if (!foundAny) return null;
+  return {
+    groups: result,
+    updatedAt: Date.now(),
+    source: 'panel'
+  };
+}
+
+function formatResetCountdown(resetTime) {
+  if (!resetTime) return '';
+  var ts = 0;
+  if (typeof resetTime === 'string') {
+    var parsed = Date.parse(resetTime);
+    if (isFinite(parsed)) ts = parsed;
+  } else if (typeof resetTime === 'number' && isFinite(resetTime)) {
+    ts = resetTime > 1e12 ? resetTime : resetTime * 1000;
+  } else if (typeof resetTime === 'object' && typeof resetTime.seconds !== 'undefined') {
+    var sec = Number(resetTime.seconds);
+    if (isFinite(sec)) ts = sec * 1000;
+  }
+  if (!ts) return '';
+  var diffMs = ts - Date.now();
+  if (diffMs <= 60000) return '即将重置';
+  var totalMins = Math.floor(diffMs / 60000);
+  var days = Math.floor(totalMins / 1440);
+  var hours = Math.floor((totalMins % 1440) / 60);
+  var mins = totalMins % 60;
+  if (days > 0) {
+    return hours > 0 ? (days + ' 天 ' + hours + ' 小时后重置') : (days + ' 天后重置');
+  }
+  if (hours > 0) {
+    return mins > 0 ? (hours + ' 小时 ' + mins + ' 分钟后重置') : (hours + ' 小时后重置');
+  }
+  return mins + ' 分钟后重置';
+}
+
+function extractFractionPercent(obj) {
+  if (!obj || typeof obj !== 'object') return null;
+  if (typeof obj.remainingFraction === 'number' && isFinite(obj.remainingFraction)) {
+    return clampPercent(obj.remainingFraction <= 1 ? obj.remainingFraction * 100 : obj.remainingFraction);
+  }
+  if (typeof obj.remainingPercent === 'number' && isFinite(obj.remainingPercent)) {
+    return clampPercent(obj.remainingPercent);
+  }
+  if (typeof obj.remainingPercentage === 'number' && isFinite(obj.remainingPercentage)) {
+    return clampPercent(obj.remainingPercentage);
+  }
+  if (typeof obj.remaining === 'number' && isFinite(obj.remaining)) {
+    return clampPercent(obj.remaining <= 1 ? obj.remaining * 100 : obj.remaining);
+  }
+  return null;
+}
+
+function detectLimitKindFromObject(obj, parentKey) {
+  var hint = [
+    parentKey || '',
+    obj && obj.label,
+    obj && obj.name,
+    obj && obj.window,
+    obj && obj.windowType,
+    obj && obj.limitType,
+    obj && obj.type,
+    obj && obj.period,
+    obj && obj.id
+  ].filter(Boolean).join(' ');
+
+  if (/5\s*h|five.?hour|5.?hour|18000|short.?term/i.test(hint)) return 'fiveHour';
+  if (/week|7\s*d|604800|long.?term/i.test(hint)) return 'weekly';
+
+  var sec = obj && (obj.windowSeconds || obj.durationSeconds || obj.periodSeconds);
+  if (typeof sec === 'number') {
+    if (sec >= 14400 && sec <= 21600) return 'fiveHour';
+    if (sec >= 500000 && sec <= 700000) return 'weekly';
+  }
+  return '';
+}
+
+// 启发式扫描 Redux Store 中可能存在的模型配额数据（受深度和节点数上限保护）
+function extractQuotaFromReduxState(state) {
+  if (!state || typeof state !== 'object') return null;
+
+  var groups = {};
+  var foundAny = false;
+  var visited = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
+  var visitBudget = 500;
+
+  function recordLimit(groupKey, kind, remaining, resetRaw) {
+    if (!groupKey || !kind || remaining === null) return;
+    if (!groups[groupKey]) {
+      groups[groupKey] = {
+        label: getQuotaGroupDisplayName(groupKey),
+        fiveHour: null,
+        weekly: null
+      };
+    }
+    if (!groups[groupKey][kind] || remaining < groups[groupKey][kind].remaining) {
+      groups[groupKey][kind] = {
+        remaining: remaining,
+        resetText: typeof resetRaw === 'string' && /后重置|Resets?/i.test(resetRaw)
+          ? resetRaw
+          : formatResetCountdown(resetRaw)
+      };
+      foundAny = true;
+    }
+  }
+
+  function inspectObject(node, depth, groupHint, keyHint) {
+    if (!node || typeof node !== 'object' || depth > 7 || visitBudget <= 0) return;
+    if (visited) {
+      if (visited.has(node)) return;
+      visited.add(node);
+    }
+    visitBudget--;
+
+    if (Array.isArray(node)) {
+      for (var a = 0; a < node.length && visitBudget > 0; a++) {
+        inspectObject(node[a], depth + 1, groupHint, keyHint);
+      }
+      return;
+    }
+
+    var ownGroup = groupHint;
+    var labelHints = [
+      node.groupName,
+      node.displayName,
+      node.label,
+      node.name,
+      node.modelGroup,
+      node.model,
+      node.modelId,
+      node.modelOrAlias && node.modelOrAlias.model,
+      keyHint
+    ];
+    for (var h = 0; h < labelHints.length; h++) {
+      var detected = normalizeQuotaGroupKey(labelHints[h]);
+      if (detected) {
+        ownGroup = detected;
+        break;
+      }
+    }
+
+    var pct = extractFractionPercent(node);
+    if (pct !== null && ownGroup) {
+      var kind = detectLimitKindFromObject(node, keyHint);
+      if (kind) {
+        recordLimit(ownGroup, kind, pct, node.resetTime || node.resetAt || node.resetsAt || node.refreshTime);
+      }
+    }
+
+    if (node.weeklyQuota || node.weeklyLimit || node.weekly) {
+      var wObj = node.weeklyQuota || node.weeklyLimit || node.weekly;
+      var wPct = extractFractionPercent(wObj);
+      if (wPct !== null && ownGroup) {
+        recordLimit(ownGroup, 'weekly', wPct, wObj.resetTime || wObj.resetAt || wObj.resetsAt);
+      }
+    }
+    if (node.fiveHourQuota || node.fiveHourLimit || node.fiveHour) {
+      var fObj = node.fiveHourQuota || node.fiveHourLimit || node.fiveHour;
+      var fPct = extractFractionPercent(fObj);
+      if (fPct !== null && ownGroup) {
+        recordLimit(ownGroup, 'fiveHour', fPct, fObj.resetTime || fObj.resetAt || fObj.resetsAt);
+      }
+    }
+
+    var keys;
+    try { keys = Object.keys(node); } catch (_) { return; }
+    for (var i = 0; i < keys.length && visitBudget > 0; i++) {
+      var k = keys[i];
+      if (k === 'trajectorySummaries' || k === 'vcsWorkspaceState' || k === 'repoInfoApi') continue;
+      if (depth === 0 && !/quota|usage|user|plan|status|model|credit|billing|api|account/i.test(k)) {
+        continue;
+      }
+      var val = node[k];
+      if (val && typeof val === 'object') {
+        inspectObject(val, depth + 1, ownGroup, k);
+      }
+    }
+  }
+
+  inspectObject(state, 0, '', '');
+
+  if (!foundAny) return null;
+  return {
+    groups: groups,
+    updatedAt: Date.now(),
+    source: 'redux'
+  };
+}
+
+function mergeQuotaSnapshots(baseSnap, incomingSnap) {
+  if (!incomingSnap || !incomingSnap.groups) return baseSnap || null;
+  var baseGroups = (baseSnap && baseSnap.groups) ? baseSnap.groups : {};
+  var mergedGroups = {};
+  var allKeys = ['gemini', 'claudeGpt'];
+
+  for (var i = 0; i < allKeys.length; i++) {
+    var gk = allKeys[i];
+    var b = baseGroups[gk];
+    var inc = incomingSnap.groups[gk];
+    if (!b && !inc) continue;
+    mergedGroups[gk] = {
+      label: (inc && inc.label) || (b && b.label) || getQuotaGroupDisplayName(gk),
+      fiveHour: (inc && inc.fiveHour) || (b && b.fiveHour) || null,
+      weekly: (inc && inc.weekly) || (b && b.weekly) || null
+    };
+  }
+
+  return {
+    groups: mergedGroups,
+    updatedAt: incomingSnap.updatedAt || Date.now(),
+    source: incomingSnap.source || (baseSnap && baseSnap.source) || 'panel'
+  };
+}
+
+function detectCurrentModelInfo(composerEl) {
+  var trigger = composerEl && typeof composerEl.querySelector === 'function'
+    ? composerEl.querySelector('[data-testid="model-selector-trigger"]')
+    : null;
+  var modelName = trigger && trigger.textContent ? trigger.textContent.replace(/\s+/g, ' ').trim() : '';
+  var groupKey = normalizeQuotaGroupKey(modelName) || 'gemini';
+  return {
+    modelName: modelName,
+    groupKey: groupKey
+  };
+}
+
+function formatAgeText(updatedAt) {
+  if (!updatedAt || typeof updatedAt !== 'number') return '';
+  var diffSec = Math.max(0, Math.floor((Date.now() - updatedAt) / 1000));
+  if (diffSec < 60) return '刚刚同步';
+  var mins = Math.floor(diffSec / 60);
+  if (mins < 60) return mins + ' 分钟前同步';
+  var hours = Math.floor(mins / 60);
+  if (hours < 24) return hours + ' 小时前同步';
+  return Math.floor(hours / 24) + ' 天前同步';
+}
+
+function initQuotaIndicator(root) {
+  var g = root || (typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : this));
+  if (!g || g.__AGY_QUOTA_INDICATOR_INIT__) return;
+  try {
+    if (g.top && g.top !== g.self) return;
+  } catch (_) {
+    return;
+  }
+  var doc = g.document || (typeof document !== 'undefined' ? document : null);
+  if (!doc) return;
+  g.__AGY_QUOTA_INDICATOR_INIT__ = true;
+
+  var quotaSnapshot = null;
+  var cachedStore = null;
+  var storeUnsub = null;
+  var updateTimer = null;
+  var domObserver = null;
+  var activePopover = null;
+  var activeBadge = null;
+
+  function parseStoredQuota(raw) {
+    if (!raw) return null;
+    if (typeof raw === 'object' && raw.groups) return raw;
+    if (typeof raw === 'string') {
+      try {
+        var parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && parsed.groups) return parsed;
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  function loadStoredQuota() {
+    try {
+      if (typeof GM_getValue === 'function') {
+        var raw = GM_getValue(QUOTA_STORAGE_KEY, null);
+        if (raw && typeof raw.then === 'function') {
+          return raw.then(parseStoredQuota, function () { return null; });
+        }
+        return Promise.resolve(parseStoredQuota(raw));
+      }
+    } catch (_) {}
+    try {
+      if (typeof localStorage !== 'undefined') {
+        return Promise.resolve(parseStoredQuota(localStorage.getItem(QUOTA_STORAGE_KEY)));
+      }
+    } catch (_) {}
+    return Promise.resolve(null);
+  }
+
+  function saveStoredQuota(snap) {
+    if (!snap || !snap.groups) return;
+    var payload = JSON.stringify(snap);
+    try {
+      if (typeof GM_setValue === 'function') {
+        var res = GM_setValue(QUOTA_STORAGE_KEY, payload);
+        if (res && typeof res.then === 'function') res.catch(function () {});
+        return;
+      }
+    } catch (_) {}
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(QUOTA_STORAGE_KEY, payload);
+      }
+    } catch (_) {}
+  }
+
+  function findReduxStore() {
+    if (cachedStore && typeof cachedStore.getState === 'function') return cachedStore;
+    var candidates = [
+      doc.querySelector('[data-testid="model-selector-trigger"]'),
+      doc.querySelector('[data-testid="conversation-view"]'),
+      doc.querySelector('[data-testid="conversation-list-sidebar"]'),
+      doc.querySelector('[data-agent-composer-root]')
+    ];
+    for (var i = 0; i < candidates.length; i++) {
+      var el = candidates[i];
+      if (!el) continue;
+      var keys;
+      try { keys = Object.keys(el); } catch (_) { continue; }
+      var fiberKey = null;
+      for (var k = 0; k < keys.length; k++) {
+        if (keys[k].indexOf('__reactFiber') === 0) {
+          fiberKey = keys[k];
+          break;
+        }
+      }
+      if (!fiberKey) continue;
+      var fiber = el[fiberKey];
+      var guard = 0;
+      while (fiber && guard++ < 600) {
+        var props = fiber.memoizedProps;
+        if (props) {
+          if (props.value && props.value.store && typeof props.value.store.getState === 'function') {
+            cachedStore = props.value.store;
+            break;
+          }
+          if (props.store && typeof props.store.getState === 'function') {
+            cachedStore = props.store;
+            break;
+          }
+        }
+        fiber = fiber.return;
+      }
+      if (cachedStore) break;
+    }
+
+    if (cachedStore && !storeUnsub && typeof cachedStore.subscribe === 'function') {
+      try {
+        var lastStateRef = null;
+        storeUnsub = cachedStore.subscribe(function () {
+          var st = cachedStore.getState();
+          if (!st || st === lastStateRef) return;
+          lastStateRef = st;
+          scheduleQuotaUpdate(400);
+        });
+      } catch (_) {}
+    }
+    return cachedStore;
+  }
+
+  function syncQuotaData() {
+    var changed = false;
+
+    // 1. 优先从已打开的原生 [data-testid="model-quota-panel"] DOM 精确读取
+    var panels = doc.querySelectorAll('[data-testid="model-quota-panel"]');
+    for (var i = 0; i < panels.length; i++) {
+      var fromDom = parseQuotaPanelDom(panels[i]);
+      if (fromDom) {
+        var merged = mergeQuotaSnapshots(quotaSnapshot, fromDom);
+        if (!quotaSnapshot || JSON.stringify(quotaSnapshot.groups) !== JSON.stringify(merged.groups)) {
+          changed = true;
+        }
+        quotaSnapshot = merged;
+        saveStoredQuota(quotaSnapshot);
+      }
+    }
+
+    // 2. 尝试从 Redux Store 同步（不打开菜单时也能自动刷新）
+    var store = findReduxStore();
+    if (store) {
+      try {
+        var fromRedux = extractQuotaFromReduxState(store.getState());
+        if (fromRedux) {
+          var mergedRedux = mergeQuotaSnapshots(quotaSnapshot, fromRedux);
+          if (!quotaSnapshot || JSON.stringify(quotaSnapshot.groups) !== JSON.stringify(mergedRedux.groups)) {
+            changed = true;
+            quotaSnapshot = mergedRedux;
+            saveStoredQuota(quotaSnapshot);
+          }
+        }
+      } catch (_) {}
+    }
+
+    return changed;
+  }
+
+  function closeQuotaPopover(returnFocus) {
+    if (activePopover && activePopover.parentNode) {
+      activePopover.parentNode.removeChild(activePopover);
+    }
+    if (activeBadge) {
+      activeBadge.setAttribute('aria-expanded', 'false');
+      if (returnFocus && typeof activeBadge.focus === 'function') {
+        try { activeBadge.focus(); } catch (_) {}
+      }
+    }
+    activePopover = null;
+    activeBadge = null;
+    doc.removeEventListener('pointerdown', handleOutsidePointerDown, true);
+    doc.removeEventListener('keydown', handlePopoverKeyDown, true);
+    if (typeof g.removeEventListener === 'function') {
+      g.removeEventListener('resize', positionActivePopover);
+    }
+  }
+
+  function handleOutsidePointerDown(ev) {
+    if (!activePopover) return;
+    var target = ev.target;
+    if (activePopover.contains(target)) return;
+    if (activeBadge && activeBadge.contains(target)) return;
+    closeQuotaPopover(false);
+  }
+
+  function handlePopoverKeyDown(ev) {
+    if (!activePopover) return;
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeQuotaPopover(true);
+    }
+  }
+
+  function positionActivePopover() {
+    if (!activePopover || !activeBadge || !activeBadge.isConnected) {
+      closeQuotaPopover(false);
+      return;
+    }
+    var rect = activeBadge.getBoundingClientRect();
+    var vw = g.innerWidth || (doc.documentElement && doc.documentElement.clientWidth) || 360;
+    var vh = g.innerHeight || (doc.documentElement && doc.documentElement.clientHeight) || 640;
+    var popWidth = Math.min(310, Math.max(240, vw - 16));
+    var left = Math.max(8, Math.min(rect.left, vw - popWidth - 8));
+    var bottom = Math.max(8, vh - rect.top + 8);
+    activePopover.style.width = popWidth + 'px';
+    activePopover.style.left = left + 'px';
+    activePopover.style.bottom = bottom + 'px';
+    activePopover.style.maxHeight = Math.max(180, Math.min(420, rect.top - 16)) + 'px';
+  }
+
+  function buildLimitBarRow(title, limitObj) {
+    var row = doc.createElement('div');
+    row.setAttribute('data-agy-quota-row', '1');
+
+    var topLine = doc.createElement('div');
+    topLine.setAttribute('data-agy-quota-row-top', '1');
+
+    var nameEl = doc.createElement('span');
+    nameEl.textContent = title;
+    topLine.appendChild(nameEl);
+
+    var valEl = doc.createElement('span');
+    valEl.style.fontWeight = '500';
+    valEl.style.fontVariantNumeric = 'tabular-nums';
+    if (limitObj && typeof limitObj.remaining === 'number') {
+      valEl.style.color = getQuotaLevelColor(limitObj.remaining);
+      valEl.textContent = '剩余 ' + limitObj.remaining + '%';
+    } else {
+      valEl.style.opacity = '0.6';
+      valEl.textContent = '--';
+    }
+    topLine.appendChild(valEl);
+    row.appendChild(topLine);
+
+    var track = doc.createElement('div');
+    track.setAttribute('data-agy-quota-track', '1');
+    var fill = doc.createElement('div');
+    fill.setAttribute('data-agy-quota-fill', '1');
+    var pct = (limitObj && typeof limitObj.remaining === 'number') ? limitObj.remaining : 0;
+    fill.style.width = pct + '%';
+    fill.style.backgroundColor = getQuotaLevelColor(limitObj ? limitObj.remaining : null);
+    track.appendChild(fill);
+    row.appendChild(track);
+
+    if (limitObj && limitObj.resetText) {
+      var resetEl = doc.createElement('div');
+      resetEl.setAttribute('data-agy-quota-reset', '1');
+      resetEl.textContent = limitObj.resetText;
+      row.appendChild(resetEl);
+    }
+
+    return row;
+  }
+
+  function renderPopoverContent(popover, currentGroupKey, currentModelName) {
+    popover.textContent = '';
+
+    var header = doc.createElement('div');
+    header.setAttribute('data-agy-quota-header', '1');
+    var titleEl = doc.createElement('span');
+    titleEl.style.fontWeight = '600';
+    titleEl.textContent = '模型用量';
+    header.appendChild(titleEl);
+
+    if (currentModelName) {
+      var modelTag = doc.createElement('span');
+      modelTag.style.fontSize = '11px';
+      modelTag.style.opacity = '0.72';
+      modelTag.style.overflow = 'hidden';
+      modelTag.style.textOverflow = 'ellipsis';
+      modelTag.style.whiteSpace = 'nowrap';
+      modelTag.style.maxWidth = '180px';
+      modelTag.textContent = currentModelName;
+      header.appendChild(modelTag);
+    }
+    popover.appendChild(header);
+
+    var body = doc.createElement('div');
+    body.setAttribute('data-agy-quota-body', '1');
+
+    var hasAnyData = !!(quotaSnapshot && quotaSnapshot.groups && (quotaSnapshot.groups.gemini || quotaSnapshot.groups.claudeGpt));
+    if (!hasAnyData) {
+      var empty = doc.createElement('div');
+      empty.style.padding = '14px 12px';
+      empty.style.fontSize = '12px';
+      empty.style.color = 'var(--muted-foreground, #71717a)';
+      empty.style.lineHeight = '1.5';
+      empty.textContent = '暂未读取到用量数据。请先在菜单中打开一次「用量」面板，脚本将自动同步并常驻展示当前模型的 5 小时限额与周限额。';
+      body.appendChild(empty);
+    } else {
+      var order = currentGroupKey === 'claudeGpt' ? ['claudeGpt', 'gemini'] : ['gemini', 'claudeGpt'];
+      for (var i = 0; i < order.length; i++) {
+        var gk = order[i];
+        var gData = quotaSnapshot.groups[gk];
+        if (!gData) continue;
+        var section = doc.createElement('div');
+        section.setAttribute('data-agy-quota-group', gk);
+
+        var secHead = doc.createElement('div');
+        secHead.setAttribute('data-agy-quota-group-head', '1');
+        var secTitle = doc.createElement('span');
+        secTitle.style.fontWeight = '500';
+        secTitle.textContent = gData.label || getQuotaGroupDisplayName(gk);
+        secHead.appendChild(secTitle);
+
+        if (gk === currentGroupKey) {
+          var activeTag = doc.createElement('span');
+          activeTag.style.padding = '2px 6px';
+          activeTag.style.borderRadius = '4px';
+          activeTag.style.fontSize = '10px';
+          activeTag.style.lineHeight = '1';
+          activeTag.style.backgroundColor = 'rgba(16, 185, 129, 0.16)';
+          activeTag.style.color = '#10b981';
+          activeTag.style.fontWeight = '500';
+          activeTag.textContent = '当前';
+          secHead.appendChild(activeTag);
+        }
+        section.appendChild(secHead);
+
+        section.appendChild(buildLimitBarRow('5 小时限额', gData.fiveHour));
+        section.appendChild(buildLimitBarRow('周限额', gData.weekly));
+        body.appendChild(section);
+      }
+    }
+    popover.appendChild(body);
+
+    var footer = doc.createElement('div');
+    footer.setAttribute('data-agy-quota-footer', '1');
+    var age = quotaSnapshot ? formatAgeText(quotaSnapshot.updatedAt) : '';
+    footer.textContent = age ? (age + ' · 打开菜单「用量」可即时刷新') : '打开菜单「用量」后自动同步';
+    popover.appendChild(footer);
+  }
+
+  function openQuotaPopover(badge) {
+    if (activePopover && activeBadge === badge) {
+      closeQuotaPopover(false);
+      return;
+    }
+    closeQuotaPopover(false);
+    syncQuotaData();
+
+    var currentGroupKey = badge.getAttribute('data-quota-group') || 'gemini';
+    var currentModelName = badge.getAttribute('data-model-name') || '';
+
+    activeBadge = badge;
+    badge.setAttribute('aria-expanded', 'true');
+
+    var popover = doc.createElement('div');
+    popover.setAttribute('data-testid', QUOTA_POPOVER_TEST_ID);
+    popover.setAttribute('role', 'dialog');
+    popover.setAttribute('aria-label', '模型用量详情');
+    popover.setAttribute('translate', 'no');
+    popover.className = 'notranslate';
+
+    renderPopoverContent(popover, currentGroupKey, currentModelName);
+    doc.body.appendChild(popover);
+    activePopover = popover;
+    positionActivePopover();
+
+    doc.addEventListener('pointerdown', handleOutsidePointerDown, true);
+    doc.addEventListener('keydown', handlePopoverKeyDown, true);
+    if (typeof g.addEventListener === 'function') {
+      g.addEventListener('resize', positionActivePopover);
+    }
+  }
+
+  function makeMiniDot(color) {
+    var dot = doc.createElement('span');
+    dot.style.display = 'inline-block';
+    dot.style.width = '6px';
+    dot.style.height = '6px';
+    dot.style.borderRadius = '9999px';
+    dot.style.flexShrink = '0';
+    dot.style.backgroundColor = color;
+    return dot;
+  }
+
+  function ensureQuotaBadge(composer, modelBtn) {
+    var existing = composer.querySelector('[data-testid="' + QUOTA_BADGE_TEST_ID + '"]');
+    var leftGroup = composer.firstElementChild;
+    if (!leftGroup || !leftGroup.contains(modelBtn)) {
+      leftGroup = modelBtn.parentElement;
+    }
+
+    var branchBadge = composer.querySelector('[data-testid="agy-branch-badge"]');
+    var anchor = (branchBadge && branchBadge.parentElement === leftGroup) ? branchBadge : modelBtn;
+    while (anchor && anchor.parentElement && anchor.parentElement !== leftGroup) {
+      anchor = anchor.parentElement;
+    }
+    if (!anchor || !anchor.parentElement) return existing;
+
+    if (!existing) {
+      existing = doc.createElement('button');
+      existing.type = 'button';
+      existing.setAttribute('data-testid', QUOTA_BADGE_TEST_ID);
+      existing.setAttribute('translate', 'no');
+      existing.setAttribute('data-no-drag', '');
+      existing.setAttribute('aria-haspopup', 'dialog');
+      existing.setAttribute('aria-expanded', 'false');
+      existing.className = 'notranslate inline-flex items-center h-7 pointer-coarse:h-9 gap-1.5 rounded-full px-2 text-xs text-muted-foreground hover:text-secondary-foreground hover:bg-secondary transition-colors select-none outline-none cursor-pointer shrink-0 tabular-nums ml-0.5';
+
+      existing.addEventListener('click', function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        openQuotaPopover(existing);
+      });
+    }
+
+    if (anchor.nextElementSibling !== existing) {
+      anchor.insertAdjacentElement('afterend', existing);
+    }
+    return existing;
+  }
+
+  function renderQuotaBadges() {
+    syncQuotaData();
+
+    var composers = doc.querySelectorAll('[data-agent-composer-root]');
+    for (var i = 0; i < composers.length; i++) {
+      var composer = composers[i];
+      var modelBtn = composer.querySelector('[data-testid="model-selector-trigger"]');
+      if (!modelBtn) continue;
+
+      var badge = ensureQuotaBadge(composer, modelBtn);
+      if (!badge) continue;
+
+      var modelInfo = detectCurrentModelInfo(composer);
+      var groupKey = modelInfo.groupKey;
+      var groupData = quotaSnapshot && quotaSnapshot.groups ? quotaSnapshot.groups[groupKey] : null;
+      if (!groupData && quotaSnapshot && quotaSnapshot.groups) {
+        groupData = quotaSnapshot.groups.gemini || quotaSnapshot.groups.claudeGpt || null;
+      }
+
+      badge.setAttribute('data-quota-group', groupKey);
+      badge.setAttribute('data-model-name', modelInfo.modelName || '');
+
+      var fivePct = groupData && groupData.fiveHour ? groupData.fiveHour.remaining : null;
+      var weekPct = groupData && groupData.weekly ? groupData.weekly.remaining : null;
+      var renderKey = groupKey + '|' + String(fivePct) + '|' + String(weekPct);
+
+      if (badge._agyRenderKey !== renderKey) {
+        badge._agyRenderKey = renderKey;
+        badge.textContent = '';
+
+        if (fivePct === null && weekPct === null) {
+          var placeholder = doc.createElement('span');
+          placeholder.textContent = '用量 --';
+          badge.appendChild(placeholder);
+        } else {
+          if (fivePct !== null) {
+            var fiveWrap = doc.createElement('span');
+            fiveWrap.style.display = 'inline-flex';
+            fiveWrap.style.alignItems = 'center';
+            fiveWrap.style.gap = '4px';
+            fiveWrap.appendChild(makeMiniDot(getQuotaLevelColor(fivePct)));
+            var fiveTxt = doc.createElement('span');
+            fiveTxt.textContent = '5h ' + fivePct + '%';
+            if (fivePct < 20) fiveTxt.style.color = '#ef4444';
+            else if (fivePct < 50) fiveTxt.style.color = '#f59e0b';
+            fiveWrap.appendChild(fiveTxt);
+            badge.appendChild(fiveWrap);
+          }
+
+          if (fivePct !== null && weekPct !== null) {
+            var sep = doc.createElement('span');
+            sep.style.opacity = '0.45';
+            sep.textContent = '·';
+            badge.appendChild(sep);
+          }
+
+          if (weekPct !== null) {
+            var weekWrap = doc.createElement('span');
+            weekWrap.style.display = 'inline-flex';
+            weekWrap.style.alignItems = 'center';
+            weekWrap.style.gap = '4px';
+            weekWrap.appendChild(makeMiniDot(getQuotaLevelColor(weekPct)));
+            var weekTxt = doc.createElement('span');
+            weekTxt.textContent = '周 ' + weekPct + '%';
+            if (weekPct < 20) weekTxt.style.color = '#ef4444';
+            else if (weekPct < 50) weekTxt.style.color = '#f59e0b';
+            weekWrap.appendChild(weekTxt);
+            badge.appendChild(weekWrap);
+          }
+        }
+      }
+
+      var tipLines = [(groupData && groupData.label) || getQuotaGroupDisplayName(groupKey)];
+      if (fivePct !== null) {
+        tipLines.push('5 小时限额：剩余 ' + fivePct + '%' + (groupData.fiveHour.resetText ? ('（' + groupData.fiveHour.resetText + '）') : ''));
+      }
+      if (weekPct !== null) {
+        tipLines.push('周限额：剩余 ' + weekPct + '%' + (groupData.weekly.resetText ? ('（' + groupData.weekly.resetText + '）') : ''));
+      }
+      if (fivePct === null && weekPct === null) {
+        tipLines.push('请先在菜单中打开一次「用量」面板同步数据');
+      } else {
+        var age = quotaSnapshot ? formatAgeText(quotaSnapshot.updatedAt) : '';
+        if (age) tipLines.push(age + '（点击查看全部模型用量）');
+      }
+      var tip = tipLines.join('\n');
+      if (badge.getAttribute('title') !== tip) {
+        badge.setAttribute('title', tip);
+        badge.setAttribute('aria-label', tipLines.slice(0, 3).join('，'));
+      }
+
+      if (activeBadge === badge && activePopover) {
+        renderPopoverContent(activePopover, groupKey, modelInfo.modelName || '');
+      }
+    }
+  }
+
+  function scheduleQuotaUpdate(delayMs) {
+    if (updateTimer) clearTimeout(updateTimer);
+    updateTimer = setTimeout(function () {
+      updateTimer = null;
+      try { renderQuotaBadges(); } catch (_) {}
+    }, typeof delayMs === 'number' ? delayMs : 150);
+  }
+
+  function isOwnQuotaNode(n) {
+    if (!n || n.nodeType !== 1 || !n.getAttribute) return false;
+    var tid = n.getAttribute('data-testid');
+    return tid === QUOTA_BADGE_TEST_ID || tid === QUOTA_POPOVER_TEST_ID;
+  }
+
+  function startQuotaObserver() {
+    if (!doc.body) return;
+    var MO = g.MutationObserver || (typeof MutationObserver !== 'undefined' ? MutationObserver : null);
+    if (MO && !domObserver) {
+      domObserver = new MO(function (mutations) {
+        for (var i = 0; i < mutations.length; i++) {
+          var m = mutations[i];
+          var tgt = m.target;
+          if (tgt && tgt.nodeType === 1 && tgt.closest &&
+              (tgt.closest('[data-testid="autoscroll-viewport"]') ||
+               tgt.closest('[data-testid="' + QUOTA_POPOVER_TEST_ID + '"]') ||
+               tgt.closest('[data-testid="' + QUOTA_BADGE_TEST_ID + '"]'))) {
+            continue;
+          }
+          if (tgt && tgt.nodeType === 1 && tgt.closest && tgt.closest('[data-testid="model-quota-panel"]')) {
+            scheduleQuotaUpdate(80);
+            return;
+          }
+          if (tgt && tgt.nodeType === 3 && tgt.parentElement && tgt.parentElement.closest &&
+              (tgt.parentElement.closest('[data-testid="model-quota-panel"]') ||
+               tgt.parentElement.closest('[data-testid="model-selector-trigger"]'))) {
+            scheduleQuotaUpdate(80);
+            return;
+          }
+          if (m.type === 'childList') {
+            for (var j = 0; j < m.addedNodes.length; j++) {
+              var added = m.addedNodes[j];
+              if (!added || added.nodeType !== 1 || isOwnQuotaNode(added)) continue;
+              if ((added.getAttribute && added.getAttribute('data-testid') === 'model-quota-panel') ||
+                  (added.querySelector && (added.querySelector('[data-testid="model-quota-panel"]') ||
+                    added.querySelector('[data-testid="model-selector-trigger"]')))) {
+                scheduleQuotaUpdate(80);
+                return;
+              }
+            }
+          }
+        }
+      });
+      try {
+        domObserver.observe(doc.body, {
+          childList: true,
+          subtree: true,
+          characterData: true
+        });
+      } catch (_) {}
+    }
+
+    if (typeof g.addEventListener === 'function') {
+      g.addEventListener('storage', function (ev) {
+        if (ev && ev.key === QUOTA_STORAGE_KEY && ev.newValue) {
+          var incoming = parseStoredQuota(ev.newValue);
+          if (incoming) {
+            quotaSnapshot = mergeQuotaSnapshots(quotaSnapshot, incoming);
+            scheduleQuotaUpdate(60);
+          }
+        }
+      });
+    }
+    if (typeof doc.addEventListener === 'function') {
+      doc.addEventListener('visibilitychange', function () {
+        if (!doc.hidden) {
+          loadStoredQuota().then(function (stored) {
+            if (stored && (!quotaSnapshot || (stored.updatedAt || 0) > (quotaSnapshot.updatedAt || 0))) {
+              quotaSnapshot = mergeQuotaSnapshots(quotaSnapshot, stored);
+            }
+            scheduleQuotaUpdate(120);
+          });
+        }
+      });
+    }
+
+    loadStoredQuota().then(function (stored) {
+      if (stored) {
+        quotaSnapshot = mergeQuotaSnapshots(quotaSnapshot, stored);
+      }
+      scheduleQuotaUpdate(150);
+    });
+    setTimeout(function () { scheduleQuotaUpdate(0); }, 1200);
+    setTimeout(function () { scheduleQuotaUpdate(0); }, 2800);
+  }
+
+  if (doc.readyState === 'loading' && typeof doc.addEventListener === 'function') {
+    doc.addEventListener('DOMContentLoaded', startQuotaObserver);
+  } else {
+    startQuotaObserver();
+  }
+
+  g.__AGY_RENDER_QUOTA__ = renderQuotaBadges;
+}
+
+// @node-exports-start
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    QUOTA_STORAGE_KEY: QUOTA_STORAGE_KEY,
+    normalizeQuotaGroupKey: normalizeQuotaGroupKey,
+    getQuotaGroupDisplayName: getQuotaGroupDisplayName,
+    getQuotaLevelColor: getQuotaLevelColor,
+    parseQuotaPanelDom: parseQuotaPanelDom,
+    extractQuotaFromReduxState: extractQuotaFromReduxState,
+    mergeQuotaSnapshots: mergeQuotaSnapshots,
+    detectCurrentModelInfo: detectCurrentModelInfo,
+    initQuotaIndicator: initQuotaIndicator
+  };
+}
+// @node-exports-end

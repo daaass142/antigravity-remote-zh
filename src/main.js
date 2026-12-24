@@ -141,6 +141,7 @@ function bootstrapAntigravityZh(i18nData) {
 
   try { injectUiEnhancementStyles(); } catch (_) {}
   try { initBranchIndicator(g); } catch (_) {}
+  try { initQuotaIndicator(g); } catch (_) {}
   try { initPageTitleSync(g); } catch (_) {}
 
   try {
