@@ -64,10 +64,12 @@ test('3. compiled UserScript has valid metadata, features, and v2.3.0 performanc
 
   assert.ok(script.startsWith('// ==UserScript==\n'), 'Must start with // ==UserScript==');
   assert.ok(script.includes('// ==/UserScript=='), 'Must contain // ==/UserScript==');
-  assert.match(script, /\/\/ @version\s+2\.8\.2/);
-  assert.ok(script.includes('var AGY_SCRIPT_VERSION = "2.8.2";'), 'Must inject AGY_SCRIPT_VERSION matching package.json');
+  assert.match(script, /\/\/ @version\s+2\.8\.3/);
+  assert.match(script, /\/\/ @grant\s+GM_setClipboard/);
+  assert.ok(script.includes('var AGY_SCRIPT_VERSION = "2.8.3";'), 'Must inject AGY_SCRIPT_VERSION matching package.json');
   assert.ok(script.includes('当前版本：v'), 'Must display version in userscript menu');
-  assert.ok(script.includes('Debug 调试模式'), 'Must include Debug toggle in userscript menu');
+  assert.ok(script.includes('Debug 模式'), 'Must include Debug toggle in userscript menu');
+  assert.ok(script.includes('复制 Debug 诊断信息'), 'Must support one-click clipboard copy of Debug diagnostics');
   assert.match(script, /\/\/ @grant\s+GM_xmlhttpRequest/);
   assert.match(script, /\/\/ @connect\s+translate\.googleapis\.com/);
   assert.match(script, /\/\/ @license\s+MIT/);

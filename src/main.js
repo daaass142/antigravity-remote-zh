@@ -65,17 +65,60 @@ function bootstrapAntigravityZh(i18nData) {
 
   g.__AGY_SCRIPT_VERSION__ = SCRIPT_VERSION;
   g.__AGY_DEBUG_ENABLED__ = false;
+  var debugLogBuffer = [];
+  var MAX_DEBUG_LOGS = 60;
   g.__AGY_DEBUG_LOG__ = function (scope, msg, detail) {
     if (!g.__AGY_DEBUG_ENABLED__) return;
     try {
-      var prefix = '[AGY-ZH v' + SCRIPT_VERSION + '][' + (scope || 'core') + '] ' + msg;
-      if (typeof detail !== 'undefined') {
-        console.log(prefix, detail);
-      } else {
-        console.log(prefix);
+      var entry = {
+        t: new Date().toISOString(),
+        scope: scope || 'core',
+        msg: String(msg || '')
+      };
+      if (typeof detail !== 'undefined') entry.detail = detail;
+      debugLogBuffer.push(entry);
+      if (debugLogBuffer.length > MAX_DEBUG_LOGS) {
+        debugLogBuffer.splice(0, debugLogBuffer.length - MAX_DEBUG_LOGS);
       }
     } catch (_) {}
   };
+
+  function copyDiagnosticText(text) {
+    if (!text) return Promise.resolve(false);
+    try {
+      if (typeof GM_setClipboard === 'function') {
+        GM_setClipboard(text, 'text');
+        return Promise.resolve(true);
+      }
+    } catch (_) {}
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        return navigator.clipboard.writeText(text).then(function () { return true; }, function () {
+          return fallbackCopyText(text);
+        });
+      }
+    } catch (_) {}
+    return Promise.resolve(fallbackCopyText(text));
+  }
+
+  function fallbackCopyText(text) {
+    try {
+      if (typeof document === 'undefined' || !document.body) return false;
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return !!ok;
+    } catch (_) {
+      return false;
+    }
+  }
 
   function showCornerToast(text) {
     try {
@@ -124,7 +167,8 @@ function bootstrapAntigravityZh(i18nData) {
       hasSharedReduxStore: !!(g.__AGY_REDUX_STORE__ && typeof g.__AGY_REDUX_STORE__.getState === 'function'),
       domBusListeners: bus && typeof bus.getListenerCount === 'function' ? bus.getListenerCount() : 0,
       domBusObserving: bus && typeof bus.isObserving === 'function' ? bus.isObserving() : false,
-      quota: quotaDiag
+      quota: quotaDiag,
+      recentLogs: debugLogBuffer.slice()
     };
   }
   g.__AGY_COLLECT_DIAGNOSTICS__ = collectDiagnostics;
@@ -199,33 +243,42 @@ function bootstrapAntigravityZh(i18nData) {
     if (typeof location !== 'undefined' && location.reload) location.reload();
   }
 
+  function copyAllFramesDiagnostics() {
+    collectAllFramesDiagnostics(function (diag, iframeDiags) {
+      var activeDiag = diag;
+      for (var i = 0; i < iframeDiags.length; i++) {
+        if (iframeDiags[i] && iframeDiags[i].hasSharedReduxStore) {
+          activeDiag = iframeDiags[i];
+          break;
+        }
+      }
+      var report = iframeDiags.length ? { top: diag, iframes: iframeDiags } : diag;
+      var payload = '';
+      try {
+        payload = JSON.stringify(report, null, 2);
+      } catch (_) {
+        payload = String(report);
+      }
+      copyDiagnosticText(payload).then(function (copied) {
+        var lines = [
+          (copied ? '✅ 已复制诊断信息到剪贴板' : '⚠️ 自动复制失败，请检查剪贴板权限'),
+          '版本：v' + SCRIPT_VERSION + (activeDiag.frame === 'iframe' ? ' (沙箱 iframe)' : '') + ' | Redux：' + (activeDiag.hasSharedReduxStore ? '已连接' : '未连接')
+        ];
+        if (activeDiag.quota) {
+          lines.push('用量账号：' + activeDiag.quota.accountKey + ' | 来源：' + (activeDiag.quota.source || '无'));
+        }
+        showCornerToast(lines.join('\n'));
+      });
+    });
+  }
+
   function registerMenu(enabled, autoEnabled, debugEnabled) {
     if (!isTopFrame) return;
     try {
       if (typeof GM_registerMenuCommand !== 'function') return;
 
-      GM_registerMenuCommand('📌 当前版本：v' + SCRIPT_VERSION + '（查看诊断）', function () {
-        collectAllFramesDiagnostics(function (diag, iframeDiags) {
-          var activeDiag = diag;
-          for (var i = 0; i < iframeDiags.length; i++) {
-            if (iframeDiags[i] && iframeDiags[i].hasSharedReduxStore) {
-              activeDiag = iframeDiags[i];
-              break;
-            }
-          }
-          var report = iframeDiags.length ? { top: diag, iframes: iframeDiags } : diag;
-          try { console.info('[AGY-ZH v' + SCRIPT_VERSION + ' 诊断信息]', report); } catch (_) {}
-          var lines = [
-            'Antigravity 远程控制汉化 v' + SCRIPT_VERSION + (activeDiag.frame === 'iframe' ? ' (沙箱 iframe)' : ''),
-            'Debug 模式：' + (diag.debugEnabled ? '已开启' : '已关闭') + ' | Redux：' + (activeDiag.hasSharedReduxStore ? '已连接' : '未连接'),
-            'DOM 总线订阅：' + activeDiag.domBusListeners + ' 个 | 翻译缓存：' + activeDiag.autoTranslateCachedCount + ' 条'
-          ];
-          if (activeDiag.quota) {
-            lines.push('用量账号：' + activeDiag.quota.accountKey + ' | 来源：' + (activeDiag.quota.source || '无'));
-          }
-          lines.push('详细 JSON 已打印至浏览器控制台（F12）');
-          showCornerToast(lines.join('\n'));
-        });
+      GM_registerMenuCommand('📌 当前版本：v' + SCRIPT_VERSION + '（点此复制诊断）', function () {
+        copyAllFramesDiagnostics();
       });
 
       if (enabled) {
@@ -253,15 +306,17 @@ function bootstrapAntigravityZh(i18nData) {
       }
 
       if (canPersistToggle) {
-        GM_registerMenuCommand(debugEnabled ? '🐞 Debug 调试模式：已开启（点击关闭）' : '🐞 Debug 调试模式：已关闭（点击开启）', function () {
+        GM_registerMenuCommand(debugEnabled ? '🐞 Debug 模式：已开启（点击关闭）' : '🐞 Debug 模式：已关闭（点击开启）', function () {
           setStoredAndReload(DEBUG_KEY, !debugEnabled);
         });
+        if (debugEnabled) {
+          GM_registerMenuCommand('📋 复制 Debug 诊断信息', function () {
+            copyAllFramesDiagnostics();
+          });
+        }
       } else {
-        GM_registerMenuCommand('🐞 切换 Debug 调试模式（当前会话）', function () {
-          g.__AGY_DEBUG_ENABLED__ = !g.__AGY_DEBUG_ENABLED__;
-          var stateText = g.__AGY_DEBUG_ENABLED__ ? '已开启' : '已关闭';
-          try { console.info('[AGY-ZH v' + SCRIPT_VERSION + '] Debug 调试模式：' + stateText, collectDiagnostics()); } catch (_) {}
-          showCornerToast('Debug 调试模式：' + stateText);
+        GM_registerMenuCommand('📋 复制 Debug 诊断信息', function () {
+          copyAllFramesDiagnostics();
         });
       }
     } catch (_) {}
