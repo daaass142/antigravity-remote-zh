@@ -20,6 +20,10 @@ function extractSlotFromUrl(rawUrl) {
   return m ? m[1] : '';
 }
 
+function isPersistentAccountKey(accountKey) {
+  return typeof accountKey === 'string' && accountKey.indexOf('e:') === 0;
+}
+
 function resolveQuotaAccountKey(state, doc) {
   var email = state && state.userStatus && typeof state.userStatus.email === 'string'
     ? state.userStatus.email.trim().toLowerCase()
@@ -402,32 +406,33 @@ function parseOfficialQuotaGroups(groups, sourceTag) {
   };
 }
 
-// 优先精确读取官方 modelQuotaApi.queries[...].data.groups，未命中再退回启发式扫描
+// 优先精确读取官方 modelQuotaApi.queries[...].data.groups（过滤 readFailed 并按最新时间戳择优）
 function extractQuotaFromReduxState(state) {
   if (!state || typeof state !== 'object') return null;
 
   var mq = state.modelQuotaApi;
   if (mq && mq.queries && typeof mq.queries === 'object') {
     var qKeys = Object.keys(mq.queries);
-    // 优先读取 'all'，再检查 'scope:*'
-    qKeys.sort(function (a, b) {
-      if (a === 'all') return -1;
-      if (b === 'all') return 1;
-      return 0;
-    });
+    var bestSnap = null;
+    var bestTs = -1;
     for (var qi = 0; qi < qKeys.length; qi++) {
-      var qEntry = mq.queries[qKeys[qi]];
+      var qKey = qKeys[qi];
+      var qEntry = mq.queries[qKey];
       var qData = qEntry && qEntry.data;
-      if (qData && Array.isArray(qData.groups) && qData.groups.length > 0) {
-        var officialSnap = parseOfficialQuotaGroups(qData.groups, 'modelQuotaApi');
-        if (officialSnap) {
-          if (typeof qEntry.fulfilledTimeStamp === 'number' && isFinite(qEntry.fulfilledTimeStamp)) {
-            officialSnap.updatedAt = qEntry.fulfilledTimeStamp;
-          }
-          return officialSnap;
-        }
+      if (!qData || qData.readFailed || !Array.isArray(qData.groups) || qData.groups.length === 0) continue;
+      var ts = (typeof qEntry.fulfilledTimeStamp === 'number' && isFinite(qEntry.fulfilledTimeStamp))
+        ? qEntry.fulfilledTimeStamp
+        : 0;
+      if (bestSnap && ts < bestTs) continue;
+      if (bestSnap && ts === bestTs && qKey !== 'all') continue;
+      var officialSnap = parseOfficialQuotaGroups(qData.groups, 'modelQuotaApi');
+      if (officialSnap) {
+        if (ts > 0) officialSnap.updatedAt = ts;
+        bestSnap = officialSnap;
+        bestTs = ts;
       }
     }
+    if (bestSnap) return bestSnap;
   }
 
   // 仅当未发现官方 modelQuotaApi slice 时才启用启发式递归扫描，避免每次渲染白白遍历 500 个 Redux 节点
@@ -568,6 +573,13 @@ function mergeQuotaSnapshots(baseSnap, incomingSnap, replaceAll) {
   };
 }
 
+function shouldSkipCoordinatedFetch(snapshot, nowMs, freshWindowMs) {
+  if (!snapshot || typeof snapshot.updatedAt !== 'number' || !isFinite(snapshot.updatedAt)) return false;
+  var now = typeof nowMs === 'number' ? nowMs : Date.now();
+  var windowMs = typeof freshWindowMs === 'number' ? freshWindowMs : 105000;
+  return (now - snapshot.updatedAt) < windowMs;
+}
+
 function areLimitEntriesEqual(a, b) {
   if (a === b) return true;
   if (!a || !b) return false;
@@ -632,14 +644,90 @@ function initQuotaIndicator(root) {
   var updateTimer = null;
   var persistTimer = null;
   var resetAlarmTimer = null;
+  var periodicTimer = null;
   var pendingResetRefresh = false;
   var domBusUnsub = null;
+  var gmValueListenerId = null;
+  var broadcastChannel = null;
   var activePopover = null;
   var activeBadge = null;
   var lastAutoFetchAt = 0;
   var quotaFetchInFlight = false;
   var AUTO_FETCH_COOLDOWN_MS = 60000;
   var ACTIVITY_FETCH_COOLDOWN_MS = 45000;
+  var PERIODIC_REFRESH_MS = 120000;
+  var CROSS_TAB_FRESH_MS = 105000;
+
+  function clearPeriodicRefresh() {
+    if (periodicTimer) {
+      clearTimeout(periodicTimer);
+      periodicTimer = null;
+    }
+  }
+
+  function applyCrossTabSnapshot(accountKey, incoming) {
+    if (!accountKey || accountKey !== currentAccountKey) return false;
+    if (!incoming || !incoming.groups) return false;
+    var currentTs = (quotaSnapshot && typeof quotaSnapshot.updatedAt === 'number') ? quotaSnapshot.updatedAt : 0;
+    var incomingTs = (typeof incoming.updatedAt === 'number' && isFinite(incoming.updatedAt)) ? incoming.updatedAt : 0;
+    if (incomingTs && currentTs && incomingTs < currentTs) return false;
+
+    var changed = !quotaSnapshot || !areQuotaGroupsEqual(quotaSnapshot.groups, incoming.groups);
+    quotaSnapshot = mergeQuotaSnapshots(quotaSnapshot, incoming, true);
+    if (incomingTs > lastAutoFetchAt) {
+      lastAutoFetchAt = incomingTs;
+    }
+    hasLiveQuotaInSession = true;
+    scheduleNextResetAlarm();
+    if (changed) {
+      debugLog('收到跨标签页额度同步', { accountKey: accountKey, updatedAt: incomingTs });
+    }
+    scheduleQuotaUpdate(30);
+    return true;
+  }
+
+  function broadcastQuotaToPeers(accountKey, snap) {
+    if (!broadcastChannel || !isPersistentAccountKey(accountKey) || !snap || !snap.groups) return;
+    try {
+      broadcastChannel.postMessage({
+        type: 'QUOTA_SYNC',
+        accountKey: accountKey,
+        snapshot: snap
+      });
+    } catch (_) {}
+  }
+
+  function schedulePeriodicRefresh() {
+    clearPeriodicRefresh();
+    // 2 分钟周期 + 0~3 秒随机抖动，避免多标签页同一毫秒撞车请求
+    var jitter = Math.floor(Math.random() * 3000);
+    periodicTimer = setTimeout(function () {
+      periodicTimer = null;
+      schedulePeriodicRefresh();
+      if (doc && doc.hidden) return;
+      var st = cachedStore ? cachedStore.getState() : null;
+      if (st) ensureAccountIdentity(st);
+
+      var targetKey = currentAccountKey;
+      var runCheck = function () {
+        if (currentAccountKey !== targetKey) return;
+        if (shouldSkipCoordinatedFetch(quotaSnapshot, Date.now(), CROSS_TAB_FRESH_MS)) {
+          debugLog('2 分钟定时检查跳过：近期已有标签页同步过最新额度', { accountKey: targetKey });
+          return;
+        }
+        triggerRemoteQuotaFetch(true, false);
+      };
+
+      if (isPersistentAccountKey(targetKey)) {
+        loadStoredQuotaForAccount(targetKey).then(function (stored) {
+          if (stored) applyCrossTabSnapshot(targetKey, stored);
+          runCheck();
+        }, runCheck);
+      } else {
+        runCheck();
+      }
+    }, PERIODIC_REFRESH_MS + jitter);
+  }
 
   function debugLog(msg, detail) {
     if (g.__AGY_DEBUG_ENABLED__ && typeof g.__AGY_DEBUG_LOG__ === 'function') {
@@ -716,12 +804,17 @@ function initQuotaIndicator(root) {
   }
 
   function saveStoredQuotaForAccount(accountKey, snap) {
-    if (!accountKey || !snap || !snap.groups) return;
+    // 仅在拿到真实邮箱指纹后持久化，避免 /u/N 槽位错位串号
+    if (!isPersistentAccountKey(accountKey) || !snap || !snap.groups) return;
     if (persistTimer) clearTimeout(persistTimer);
     persistTimer = setTimeout(function () {
       persistTimer = null;
       loadStoredQuotaMap().then(function (mapObj) {
         var accounts = (mapObj && mapObj.accounts) ? mapObj.accounts : {};
+        var existing = accounts[accountKey];
+        if (existing && (existing.updatedAt || 0) > (snap.updatedAt || 0)) {
+          return;
+        }
         accounts[accountKey] = snap;
 
         var keys = Object.keys(accounts);
@@ -737,6 +830,7 @@ function initQuotaIndicator(root) {
         }
 
         var payload = JSON.stringify({ version: 2, accounts: accounts });
+        broadcastQuotaToPeers(accountKey, snap);
         try {
           if (typeof GM_setValue === 'function') {
             var res = GM_setValue(QUOTA_STORAGE_KEY, payload);
@@ -750,7 +844,7 @@ function initQuotaIndicator(root) {
           }
         } catch (_) {}
       });
-    }, 300);
+    }, 200);
   }
 
   function ensureAccountIdentity(state) {
@@ -779,18 +873,21 @@ function initQuotaIndicator(root) {
 
     var targetKey = currentAccountKey;
     var targetEpoch = lastAuthEpoch;
-    loadStoredQuotaForAccount(targetKey).then(function (stored) {
-      if (currentAccountKey !== targetKey || lastAuthEpoch !== targetEpoch) return;
-      if (stored && !hasLiveQuotaInSession) {
-        quotaSnapshot = stored;
-        scheduleQuotaUpdate(30);
-      }
-    });
+    if (isPersistentAccountKey(targetKey)) {
+      loadStoredQuotaForAccount(targetKey).then(function (stored) {
+        if (currentAccountKey !== targetKey || lastAuthEpoch !== targetEpoch) return;
+        if (stored && !hasLiveQuotaInSession) {
+          quotaSnapshot = stored;
+          scheduleNextResetAlarm();
+          scheduleQuotaUpdate(30);
+        }
+      });
+    }
 
     // 账号变更后强制拉取一次最新额度
     setTimeout(function () {
       if (currentAccountKey === targetKey) {
-        triggerRemoteQuotaFetch(true);
+        triggerRemoteQuotaFetch(true, true);
       }
     }, 150);
 
@@ -884,9 +981,9 @@ function initQuotaIndicator(root) {
           if (quotaChanged || modelChanged) {
             scheduleQuotaUpdate(modelChanged ? 60 : 200);
           }
-          // 对话活动更新后按 45 秒节流静默刷新一次额度（不聊天时不发任何请求）
+          // 对话活动更新后按 45 秒节流强制刷新一次额度（不聊天时不发任何请求）
           if (summariesChanged && !doc.hidden && Date.now() - lastAutoFetchAt >= ACTIVITY_FETCH_COOLDOWN_MS) {
-            triggerRemoteQuotaFetch(false);
+            triggerRemoteQuotaFetch(true, false);
           }
         });
       } catch (_) {}
@@ -954,10 +1051,11 @@ function initQuotaIndicator(root) {
     return null;
   }
 
-  function triggerRemoteQuotaFetch(forceRefresh) {
+  function triggerRemoteQuotaFetch(forceRefresh, bypassCooldown) {
     if (quotaFetchInFlight) return Promise.resolve(false);
     var now = Date.now();
-    if (!forceRefresh && lastAutoFetchAt && (now - lastAutoFetchAt < AUTO_FETCH_COOLDOWN_MS)) {
+    var ignoreCooldown = typeof bypassCooldown === 'boolean' ? bypassCooldown : !!forceRefresh;
+    if (!ignoreCooldown && lastAutoFetchAt && (now - lastAutoFetchAt < AUTO_FETCH_COOLDOWN_MS)) {
       return Promise.resolve(false);
     }
     var fn = findRetrieveQuotaFn();
@@ -973,9 +1071,11 @@ function initQuotaIndicator(root) {
     var startedAt = Date.now();
     quotaFetchInFlight = true;
     lastAutoFetchAt = now;
-    debugLog('发起远端额度拉取', { forceRefresh: !!forceRefresh, accountKey: reqAccountKey });
+    // 统一向服务端传 forceRefresh=true，避免命中服务端旧缓存导致偶发跳回 100%
+    var rpcForce = forceRefresh !== false;
+    debugLog('发起远端额度拉取', { forceRefresh: rpcForce, bypassCooldown: ignoreCooldown, accountKey: reqAccountKey });
     return Promise.resolve().then(function () {
-      return fn(!!forceRefresh);
+      return fn(rpcForce);
     }).then(function (res) {
       quotaFetchInFlight = false;
       // 防止切换账号后，上一个账号的慢响应覆盖新账号配额
@@ -1037,7 +1137,7 @@ function initQuotaIndicator(root) {
       }
     }
 
-    // 2. 从 Redux Store 同步（引用未变时 $O(1)$ 跳过，零额外分配）
+    // 2. 从 Redux Store 同步（严格校验时间戳，防止旧的 modelQuotaApi 缓存倒灌覆盖较新的拉取结果）
     if (state) {
       var quotaApiRef = state.modelQuotaApi || null;
       if (!quotaApiRef || quotaApiRef !== lastParsedQuotaDataRef) {
@@ -1046,15 +1146,19 @@ function initQuotaIndicator(root) {
           var fromRedux = extractQuotaFromReduxState(state);
           if (fromRedux) {
             var isOfficial = fromRedux.source === 'modelQuotaApi';
-            if (isOfficial) hasLiveQuotaInSession = true;
-            var mergedRedux = mergeQuotaSnapshots(quotaSnapshot, fromRedux, isOfficial);
-            if (!quotaSnapshot || !areQuotaGroupsEqual(quotaSnapshot.groups, mergedRedux.groups)) {
-              changed = true;
-              quotaSnapshot = mergedRedux;
-              scheduleNextResetAlarm();
-              saveStoredQuotaForAccount(currentAccountKey, quotaSnapshot);
-            } else if (!resetAlarmTimer) {
-              scheduleNextResetAlarm();
+            var currentUpdatedAt = (quotaSnapshot && typeof quotaSnapshot.updatedAt === 'number') ? quotaSnapshot.updatedAt : 0;
+            var incomingUpdatedAt = (typeof fromRedux.updatedAt === 'number') ? fromRedux.updatedAt : 0;
+            if (!hasLiveQuotaInSession || !currentUpdatedAt || incomingUpdatedAt >= currentUpdatedAt) {
+              if (isOfficial) hasLiveQuotaInSession = true;
+              var mergedRedux = mergeQuotaSnapshots(quotaSnapshot, fromRedux, isOfficial);
+              if (!quotaSnapshot || !areQuotaGroupsEqual(quotaSnapshot.groups, mergedRedux.groups)) {
+                changed = true;
+                quotaSnapshot = mergedRedux;
+                scheduleNextResetAlarm();
+                saveStoredQuotaForAccount(currentAccountKey, quotaSnapshot);
+              } else if (!resetAlarmTimer) {
+                scheduleNextResetAlarm();
+              }
             }
           }
         } catch (_) {}
@@ -1415,10 +1519,8 @@ function initQuotaIndicator(root) {
 
       var modelInfo = detectCurrentModelInfo(composer);
       var groupKey = modelInfo.groupKey;
+      // 严禁跨分组顶替显示（避免 Gemini 数据缺失时错用 Claude & GPT 的 100% 冒充）
       var groupData = quotaSnapshot && quotaSnapshot.groups ? quotaSnapshot.groups[groupKey] : null;
-      if (!groupData && quotaSnapshot && quotaSnapshot.groups) {
-        groupData = quotaSnapshot.groups.gemini || quotaSnapshot.groups.claudeGpt || null;
-      }
 
       badge.setAttribute('data-quota-group', groupKey);
       badge.setAttribute('data-model-name', modelInfo.modelName || '');
@@ -1562,22 +1664,50 @@ function initQuotaIndicator(root) {
       }
     }
 
+    if (typeof GM_addValueChangeListener === 'function' && gmValueListenerId === null) {
+      try {
+        gmValueListenerId = GM_addValueChangeListener(QUOTA_STORAGE_KEY, function (_name, _oldVal, newVal, remote) {
+          if (remote === false || !newVal) return;
+          var mapObj = parseStoredQuotaMap(newVal);
+          var incoming = mapObj && mapObj.accounts ? mapObj.accounts[currentAccountKey] : null;
+          if (incoming) applyCrossTabSnapshot(currentAccountKey, incoming);
+        });
+      } catch (_) {}
+    }
+
+    if (typeof BroadcastChannel === 'function' && !broadcastChannel) {
+      try {
+        broadcastChannel = new BroadcastChannel('agy_remote_zh_quota_bus');
+        broadcastChannel.onmessage = function (ev) {
+          var data = ev && ev.data;
+          if (data && data.type === 'QUOTA_SYNC' && data.accountKey && data.snapshot) {
+            applyCrossTabSnapshot(data.accountKey, data.snapshot);
+          }
+        };
+      } catch (_) {
+        broadcastChannel = null;
+      }
+    }
+
     if (typeof g.addEventListener === 'function') {
       g.addEventListener('storage', function (ev) {
         if (ev && ev.key === QUOTA_STORAGE_KEY && ev.newValue) {
           var mapObj = parseStoredQuotaMap(ev.newValue);
           var incoming = mapObj && mapObj.accounts ? mapObj.accounts[currentAccountKey] : null;
-          if (incoming && incoming.groups && (!quotaSnapshot || (incoming.updatedAt || 0) >= (quotaSnapshot.updatedAt || 0))) {
-            quotaSnapshot = mergeQuotaSnapshots(quotaSnapshot, incoming, true);
-            scheduleNextResetAlarm();
-            scheduleQuotaUpdate(60);
-          }
+          if (incoming) applyCrossTabSnapshot(currentAccountKey, incoming);
         }
       });
       g.addEventListener('popstate', function () {
         scheduleQuotaUpdate(80);
       });
-      g.addEventListener('pagehide', clearResetAlarm);
+      g.addEventListener('pagehide', function () {
+        clearResetAlarm();
+        clearPeriodicRefresh();
+        if (broadcastChannel) {
+          try { broadcastChannel.close(); } catch (_) {}
+          broadcastChannel = null;
+        }
+      });
     }
     if (typeof doc.addEventListener === 'function') {
       doc.addEventListener('visibilitychange', function () {
@@ -1587,39 +1717,48 @@ function initQuotaIndicator(root) {
           var forceForReset = pendingResetRefresh;
           pendingResetRefresh = false;
           var targetKey = currentAccountKey;
-          loadStoredQuotaForAccount(targetKey).then(function (stored) {
+          var afterLoad = function () {
             if (currentAccountKey !== targetKey) return;
-            if (stored && (!quotaSnapshot || (stored.updatedAt || 0) > (quotaSnapshot.updatedAt || 0))) {
-              quotaSnapshot = mergeQuotaSnapshots(quotaSnapshot, stored, true);
-              scheduleNextResetAlarm();
-            }
             scheduleQuotaUpdate(120);
-            triggerRemoteQuotaFetch(forceForReset);
-          });
+            if (forceForReset || !shouldSkipCoordinatedFetch(quotaSnapshot, Date.now(), AUTO_FETCH_COOLDOWN_MS)) {
+              triggerRemoteQuotaFetch(true, forceForReset);
+            }
+          };
+          if (isPersistentAccountKey(targetKey)) {
+            loadStoredQuotaForAccount(targetKey).then(function (stored) {
+              if (stored) applyCrossTabSnapshot(targetKey, stored);
+              afterLoad();
+            }, afterLoad);
+          } else {
+            afterLoad();
+          }
         }
       });
     }
 
     var bootKey = currentAccountKey;
-    loadStoredQuotaForAccount(bootKey).then(function (stored) {
-      if (currentAccountKey !== bootKey) return;
-      if (stored && !hasLiveQuotaInSession) {
-        quotaSnapshot = stored;
-        scheduleNextResetAlarm();
-      }
-      scheduleQuotaUpdate(120);
-    });
+    if (isPersistentAccountKey(bootKey)) {
+      loadStoredQuotaForAccount(bootKey).then(function (stored) {
+        if (currentAccountKey !== bootKey) return;
+        if (stored && !hasLiveQuotaInSession) {
+          quotaSnapshot = stored;
+          scheduleNextResetAlarm();
+        }
+        scheduleQuotaUpdate(120);
+      });
+    }
+    schedulePeriodicRefresh();
     setTimeout(function () {
       scheduleQuotaUpdate(0);
-      if (!hasLiveQuotaInSession) triggerRemoteQuotaFetch(true);
+      if (!hasLiveQuotaInSession) triggerRemoteQuotaFetch(true, true);
     }, 1000);
     setTimeout(function () {
       scheduleQuotaUpdate(0);
-      if (!hasLiveQuotaInSession) triggerRemoteQuotaFetch(true);
+      if (!hasLiveQuotaInSession) triggerRemoteQuotaFetch(true, true);
     }, 2800);
     setTimeout(function () {
       scheduleQuotaUpdate(0);
-      if (!hasLiveQuotaInSession) triggerRemoteQuotaFetch(true);
+      if (!hasLiveQuotaInSession) triggerRemoteQuotaFetch(true, true);
     }, 5500);
   }
 
@@ -1649,8 +1788,10 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     QUOTA_STORAGE_KEY: QUOTA_STORAGE_KEY,
     hashAccountString: hashAccountString,
+    isPersistentAccountKey: isPersistentAccountKey,
     resolveQuotaAccountKey: resolveQuotaAccountKey,
     resolveAuthSessionEpoch: resolveAuthSessionEpoch,
+    shouldSkipCoordinatedFetch: shouldSkipCoordinatedFetch,
     normalizeQuotaGroupKey: normalizeQuotaGroupKey,
     getQuotaGroupDisplayName: getQuotaGroupDisplayName,
     getQuotaLevelColor: getQuotaLevelColor,

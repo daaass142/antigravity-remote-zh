@@ -64,9 +64,10 @@ test('3. compiled UserScript has valid metadata, features, and v2.3.0 performanc
 
   assert.ok(script.startsWith('// ==UserScript==\n'), 'Must start with // ==UserScript==');
   assert.ok(script.includes('// ==/UserScript=='), 'Must contain // ==/UserScript==');
-  assert.match(script, /\/\/ @version\s+2\.9\.0/);
+  assert.match(script, /\/\/ @version\s+2\.10\.0/);
+  assert.match(script, /\/\/ @grant\s+GM_addValueChangeListener/);
   assert.match(script, /\/\/ @grant\s+GM_setClipboard/);
-  assert.ok(script.includes('var AGY_SCRIPT_VERSION = "2.9.0";'), 'Must inject AGY_SCRIPT_VERSION matching package.json');
+  assert.ok(script.includes('var AGY_SCRIPT_VERSION = "2.10.0";'), 'Must inject AGY_SCRIPT_VERSION matching package.json');
   assert.ok(script.includes('当前版本：v'), 'Must display version in userscript menu');
   assert.ok(script.includes('Debug 模式'), 'Must include Debug toggle in userscript menu');
   assert.ok(script.includes('复制 Debug 诊断信息'), 'Must support one-click clipboard copy of Debug diagnostics');
@@ -703,8 +704,10 @@ test('9. page title sync resolves session title from Redux/DOM and updates docum
 test('10. model quota indicator parses model-quota-panel DOM, Redux state, and switches groups by active model', () => {
   const {
     hashAccountString,
+    isPersistentAccountKey,
     resolveQuotaAccountKey,
     resolveAuthSessionEpoch,
+    shouldSkipCoordinatedFetch,
     normalizeQuotaGroupKey,
     getQuotaLevelColor,
     parseQuotaPanelDom,
@@ -973,6 +976,38 @@ test('10. model quota indicator parses model-quota-panel DOM, Redux state, and s
     }
   }, baseNow);
   assert.equal(tooFarDelay, null);
+
+  // 8) 仅真实邮箱指纹允许落盘缓存；多标签协同刷新冷却判定；Redux readFailed 过滤与最新时间戳择优
+  assert.equal(isPersistentAccountKey('e:12345678'), true);
+  assert.equal(isPersistentAccountKey('u:3'), false);
+  assert.equal(shouldSkipCoordinatedFetch({ updatedAt: baseNow - 30000 }, baseNow, 105000), true);
+  assert.equal(shouldSkipCoordinatedFetch({ updatedAt: baseNow - 115000 }, baseNow, 105000), false);
+  assert.equal(shouldSkipCoordinatedFetch(null, baseNow, 105000), false);
+
+  const multiQueryState = {
+    modelQuotaApi: {
+      queries: {
+        all: {
+          fulfilledTimeStamp: baseNow - 50000,
+          data: {
+            readFailed: true,
+            groups: [{ displayName: 'Gemini models', buckets: [{ window: '5h', remaining: { case: 'remainingFraction', value: 1 } }] }]
+          }
+        },
+        'scope:fresh': {
+          fulfilledTimeStamp: baseNow - 5000,
+          data: {
+            readFailed: false,
+            groups: [{ displayName: 'Gemini models', buckets: [{ window: '5h', remaining: { case: 'remainingFraction', value: 0.35 } }] }]
+          }
+        }
+      }
+    }
+  };
+  const pickedFresh = extractQuotaFromReduxState(multiQueryState);
+  assert.ok(pickedFresh);
+  assert.equal(pickedFresh.groups.gemini.fiveHour.remaining, 35);
+  assert.equal(pickedFresh.updatedAt, baseNow - 5000);
 });
 
 test('11. shared DOM bus multiplexes multiple subscribers onto a single MutationObserver', () => {
