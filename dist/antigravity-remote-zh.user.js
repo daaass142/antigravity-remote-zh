@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Antigravity 远程控制网页全量汉化 (Remote Control 中文)
 // @namespace    https://antigravity.google/
-// @version      2.7.3
+// @version      2.8.0
 // @description  为 Google Antigravity Remote Control 手机端与桌面端网页界面（含 antigravity.static.usercontent.goog 沙箱 iframe）提供全量中文本地化、Google 翻译自动补全本地词典、标签页自动同步会话标题、当前模型 5 小时与周限额常驻展示、模型右侧 Git 分支展示与搜索复制、菜单描述自动换行及界面精简优化；兼容 iOS Safari（拦截 100 / Userscripts / Stay）与 Tampermonkey。
 // @author       antigravity-zh-auto
 // @license      MIT
@@ -9564,6 +9564,149 @@
     }
   }
 
+  // 统一管理 document.body 的单一轻量化 MutationObserver，避免多增强模块重复监听整棵 DOM 树
+  var DOM_BUS_ATTR_FILTER = [
+    'data-cascade-id',
+    'data-quotable-pane-cascade-id',
+    'aria-current',
+    'aria-selected',
+    'data-active'
+  ];
+
+  var DOM_BUS_OWN_TEST_IDS = {
+    'agy-branch-badge': 1,
+    'agy-branch-popover': 1,
+    'agy-quota-badge': 1,
+    'agy-quota-popover': 1
+  };
+
+  function isOwnDomBusNode(node) {
+    if (!node || node.nodeType !== 1 || typeof node.getAttribute !== 'function') return false;
+    var tid = node.getAttribute('data-testid');
+    return !!(tid && DOM_BUS_OWN_TEST_IDS[tid] === 1);
+  }
+
+  function isIgnoredDomBusTarget(target) {
+    if (!target || target.nodeType !== 1) return false;
+    if (isOwnDomBusNode(target)) return true;
+    if (typeof target.closest === 'function') {
+      if (target.closest('[data-testid="autoscroll-viewport"]') ||
+          target.closest('[data-testid="agy-branch-popover"]') ||
+          target.closest('[data-testid="agy-quota-popover"]') ||
+          target.closest('[data-testid="agy-branch-badge"]') ||
+          target.closest('[data-testid="agy-quota-badge"]')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function filterDomBusMutations(mutations) {
+    var filtered = [];
+    if (!mutations || !mutations.length) return filtered;
+    for (var i = 0; i < mutations.length; i++) {
+      var m = mutations[i];
+      if (!m) continue;
+      if (m.type === 'attributes') {
+        if (!isIgnoredDomBusTarget(m.target)) {
+          filtered.push(m);
+        }
+        continue;
+      }
+      if (m.type === 'childList') {
+        if (isIgnoredDomBusTarget(m.target)) continue;
+        var hasForeign = false;
+        var added = m.addedNodes || [];
+        for (var a = 0; a < added.length; a++) {
+          if (!isOwnDomBusNode(added[a])) {
+            hasForeign = true;
+            break;
+          }
+        }
+        if (!hasForeign) {
+          var removed = m.removedNodes || [];
+          for (var r = 0; r < removed.length; r++) {
+            if (!isOwnDomBusNode(removed[r])) {
+              hasForeign = true;
+              break;
+            }
+          }
+        }
+        if (hasForeign) filtered.push(m);
+      }
+    }
+    return filtered;
+  }
+
+  function getSharedDomBus(root) {
+    var g = root || (typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : this));
+    if (!g) return null;
+    if (g.__AGY_DOM_BUS__) return g.__AGY_DOM_BUS__;
+
+    var doc = g.document || (typeof document !== 'undefined' ? document : null);
+    var listeners = [];
+    var observer = null;
+    var started = false;
+
+    function dispatchMutations(mutations) {
+      var relevant = filterDomBusMutations(mutations);
+      if (!relevant.length) return;
+      for (var i = 0; i < listeners.length; i++) {
+        try {
+          listeners[i](relevant);
+        } catch (_) {}
+      }
+    }
+
+    function ensureStarted() {
+      if (started || !doc || !doc.body) return;
+      var MO = g.MutationObserver || (typeof MutationObserver !== 'undefined' ? MutationObserver : null);
+      if (!MO) return;
+      started = true;
+      observer = new MO(dispatchMutations);
+      try {
+        observer.observe(doc.body, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: DOM_BUS_ATTR_FILTER
+        });
+      } catch (_) {
+        started = false;
+        observer = null;
+      }
+    }
+
+    function subscribe(fn) {
+      if (typeof fn !== 'function') return function () {};
+      if (listeners.indexOf(fn) === -1) {
+        listeners.push(fn);
+      }
+      if (doc && doc.body) {
+        ensureStarted();
+      } else if (doc && doc.readyState === 'loading' && typeof doc.addEventListener === 'function') {
+        doc.addEventListener('DOMContentLoaded', ensureStarted, { once: true });
+      }
+      return function unsubscribe() {
+        var idx = listeners.indexOf(fn);
+        if (idx !== -1) listeners.splice(idx, 1);
+        if (listeners.length === 0 && observer) {
+          try { observer.disconnect(); } catch (_) {}
+          observer = null;
+          started = false;
+        }
+      };
+    }
+
+    var bus = {
+      subscribe: subscribe,
+      getListenerCount: function () { return listeners.length; },
+      isObserving: function () { return !!observer; }
+    };
+    g.__AGY_DOM_BUS__ = bus;
+    return bus;
+  }
+
   // 菜单描述自动换行并隐藏下载桌面客户端按钮
   function injectUiEnhancementStyles(doc) {
     var targetDoc = doc || (typeof document !== 'undefined' ? document : null);
@@ -10913,45 +11056,55 @@
       return tid === BADGE_TEST_ID || tid === POPOVER_TEST_ID;
     }
 
-    function startBranchObserver() {
-      if (!document.body) return;
-      var MO = g.MutationObserver || (typeof MutationObserver !== 'undefined' ? MutationObserver : null);
-      if (MO && !domObserver) {
-        domObserver = new MO(function (mutations) {
-          for (var i = 0; i < mutations.length; i++) {
-            var m = mutations[i];
-            if (m.type === 'attributes' &&
-                (m.attributeName === 'data-cascade-id' || m.attributeName === 'data-quotable-pane-cascade-id')) {
-              scheduleBranchUpdate(80);
+    function handleBranchMutations(mutations) {
+      for (var i = 0; i < mutations.length; i++) {
+        var m = mutations[i];
+        if (m.type === 'attributes' &&
+            (m.attributeName === 'data-cascade-id' || m.attributeName === 'data-quotable-pane-cascade-id')) {
+          scheduleBranchUpdate(80);
+          return;
+        }
+        if (m.type === 'childList' && (m.addedNodes.length > 0 || m.removedNodes.length > 0)) {
+          var tgt = m.target;
+          if (tgt && tgt.nodeType === 1 && tgt.closest &&
+              (tgt.closest('[data-testid="autoscroll-viewport"]') || tgt.closest('[data-testid="' + POPOVER_TEST_ID + '"]'))) {
+            continue;
+          }
+          for (var j = 0; j < m.addedNodes.length; j++) {
+            if (!isOwnOverlayNode(m.addedNodes[j])) {
+              scheduleBranchUpdate(160);
               return;
             }
-            if (m.type === 'childList' && (m.addedNodes.length > 0 || m.removedNodes.length > 0)) {
-              var tgt = m.target;
-              if (tgt && tgt.nodeType === 1 && tgt.closest &&
-                  (tgt.closest('[data-testid="autoscroll-viewport"]') || tgt.closest('[data-testid="' + POPOVER_TEST_ID + '"]'))) {
-                continue;
-              }
-              for (var j = 0; j < m.addedNodes.length; j++) {
-                if (!isOwnOverlayNode(m.addedNodes[j])) {
-                  scheduleBranchUpdate(160);
-                  return;
-                }
-              }
-              for (var k = 0; k < m.removedNodes.length; k++) {
-                if (!isOwnOverlayNode(m.removedNodes[k])) {
-                  scheduleBranchUpdate(160);
-                  return;
-                }
-              }
+          }
+          for (var k = 0; k < m.removedNodes.length; k++) {
+            if (!isOwnOverlayNode(m.removedNodes[k])) {
+              scheduleBranchUpdate(160);
+              return;
             }
           }
-        });
-        domObserver.observe(document.body, {
-          childList: true,
-          subtree: true,
-          attributes: true,
-          attributeFilter: ['data-cascade-id', 'data-quotable-pane-cascade-id']
-        });
+        }
+      }
+    }
+
+    function startBranchObserver() {
+      if (!document.body) return;
+      if (!domObserver) {
+        var bus = typeof getSharedDomBus === 'function' ? getSharedDomBus(g) : g.__AGY_DOM_BUS__;
+        if (bus && typeof bus.subscribe === 'function') {
+          domObserver = bus.subscribe(handleBranchMutations);
+        } else {
+          var MO = g.MutationObserver || (typeof MutationObserver !== 'undefined' ? MutationObserver : null);
+          if (MO) {
+            var fallbackObs = new MO(handleBranchMutations);
+            fallbackObs.observe(document.body, {
+              childList: true,
+              subtree: true,
+              attributes: true,
+              attributeFilter: ['data-cascade-id', 'data-quotable-pane-cascade-id']
+            });
+            domObserver = fallbackObs;
+          }
+        }
       }
       scheduleBranchUpdate(200);
       setTimeout(function () { scheduleBranchUpdate(0); }, 1000);
@@ -11125,7 +11278,8 @@
 
         entry[kind] = {
           remaining: remaining,
-          resetText: parseResetTextFromRow(row)
+          resetText: parseResetTextFromRow(row),
+          resetAt: parseResetTextToTimestamp(parseResetTextFromRow(row))
         };
         foundAny = true;
       }
@@ -11143,20 +11297,45 @@
     };
   }
 
-  function formatResetCountdown(resetTime) {
-    if (!resetTime) return '';
-    var ts = 0;
+  function parseResetTimestampMs(resetTime) {
+    if (!resetTime) return 0;
     if (typeof resetTime === 'string') {
       var parsed = Date.parse(resetTime);
-      if (isFinite(parsed)) ts = parsed;
-    } else if (typeof resetTime === 'number' && isFinite(resetTime)) {
-      ts = resetTime > 1e12 ? resetTime : resetTime * 1000;
-    } else if (typeof resetTime === 'object' && typeof resetTime.seconds !== 'undefined') {
-      var sec = Number(resetTime.seconds);
-      if (isFinite(sec)) ts = sec * 1000;
+      return isFinite(parsed) ? parsed : 0;
     }
+    if (typeof resetTime === 'number' && isFinite(resetTime)) {
+      return resetTime > 1e12 ? resetTime : resetTime * 1000;
+    }
+    if (typeof resetTime === 'object' && typeof resetTime.seconds !== 'undefined') {
+      var sec = Number(resetTime.seconds);
+      return isFinite(sec) ? sec * 1000 : 0;
+    }
+    return 0;
+  }
+
+  function parseResetTextToTimestamp(resetText, nowMs) {
+    if (!resetText || typeof resetText !== 'string') return 0;
+    var now = typeof nowMs === 'number' ? nowMs : Date.now();
+    var totalMs = 0;
+    var matched = false;
+    var dMatch = resetText.match(/(\d+)\s*(?:天|d(?:ays?)?\b)/i);
+    if (dMatch) { totalMs += parseInt(dMatch[1], 10) * 86400000; matched = true; }
+    var hMatch = resetText.match(/(\d+)\s*(?:小时|h(?:ours?|r)?\b)/i);
+    if (hMatch) { totalMs += parseInt(hMatch[1], 10) * 3600000; matched = true; }
+    var mMatch = resetText.match(/(\d+)\s*(?:分钟|m(?:in(?:ute)?s?)?\b)/i);
+    if (mMatch) { totalMs += parseInt(mMatch[1], 10) * 60000; matched = true; }
+    if (!matched && /<1\s*m|不到\s*1\s*分钟|即将重置/i.test(resetText)) {
+      totalMs = 60000;
+      matched = true;
+    }
+    return matched && totalMs > 0 ? (now + totalMs) : 0;
+  }
+
+  function formatResetCountdown(resetTime, nowMs) {
+    var ts = parseResetTimestampMs(resetTime);
     if (!ts) return '';
-    var diffMs = ts - Date.now();
+    var now = typeof nowMs === 'number' ? nowMs : Date.now();
+    var diffMs = ts - now;
     if (diffMs <= 60000) return '即将重置';
     var totalMins = Math.floor(diffMs / 60000);
     var days = Math.floor(totalMins / 1440);
@@ -11169,6 +11348,46 @@
       return mins > 0 ? (hours + ' 小时 ' + mins + ' 分钟后重置') : (hours + ' 小时后重置');
     }
     return mins + ' 分钟后重置';
+  }
+
+  function computeNextResetDelayMs(snapshot, nowMs) {
+    if (!snapshot || !snapshot.groups) return null;
+    var now = typeof nowMs === 'number' ? nowMs : Date.now();
+    var MAX_ALARM_WINDOW_MS = 6 * 3600 * 1000;
+    var BUFFER_MS = 2500;
+    var earliestAt = 0;
+
+    var groupKeys = ['gemini', 'claudeGpt'];
+    for (var i = 0; i < groupKeys.length; i++) {
+      var g = snapshot.groups[groupKeys[i]];
+      if (!g) continue;
+      var limits = [g.fiveHour, g.weekly];
+      for (var j = 0; j < limits.length; j++) {
+        var lim = limits[j];
+        if (!lim || typeof lim.remaining !== 'number' || lim.remaining >= 100) continue;
+        var resetAt = (typeof lim.resetAt === 'number' && isFinite(lim.resetAt) && lim.resetAt > 0)
+          ? lim.resetAt
+          : 0;
+        if (!resetAt) continue;
+        if (resetAt <= now) continue;
+        if (!earliestAt || resetAt < earliestAt) {
+          earliestAt = resetAt;
+        }
+      }
+    }
+
+    if (!earliestAt) return null;
+    var delay = (earliestAt - now) + BUFFER_MS;
+    if (delay < 2000 || delay > MAX_ALARM_WINDOW_MS) return null;
+    return delay;
+  }
+
+  function formatLimitResetLabel(limitObj) {
+    if (!limitObj) return '';
+    if (typeof limitObj.resetAt === 'number' && isFinite(limitObj.resetAt) && limitObj.resetAt > 0) {
+      return formatResetCountdown(limitObj.resetAt);
+    }
+    return limitObj.resetText || '';
   }
 
   function extractFractionPercent(obj) {
@@ -11263,14 +11482,17 @@
         if (!kind) continue;
 
         var resetText = '';
+        var resetAt = 0;
         if (bucket.resetTime && (bucket.description || remaining < 100)) {
+          resetAt = parseResetTimestampMs(bucket.resetTime);
           resetText = formatResetCountdown(bucket.resetTime);
         }
 
         if (!entry[kind] || remaining < entry[kind].remaining) {
           entry[kind] = {
             remaining: remaining,
-            resetText: resetText
+            resetText: resetText,
+            resetAt: resetAt
           };
           foundAny = true;
         }
@@ -11523,13 +11745,39 @@
     var storeUnsub = null;
     var updateTimer = null;
     var persistTimer = null;
-    var domObserver = null;
+    var resetAlarmTimer = null;
+    var pendingResetRefresh = false;
+    var domBusUnsub = null;
     var activePopover = null;
     var activeBadge = null;
     var lastAutoFetchAt = 0;
     var quotaFetchInFlight = false;
     var AUTO_FETCH_COOLDOWN_MS = 60000;
     var ACTIVITY_FETCH_COOLDOWN_MS = 45000;
+
+    function clearResetAlarm() {
+      if (resetAlarmTimer) {
+        clearTimeout(resetAlarmTimer);
+        resetAlarmTimer = null;
+      }
+    }
+
+    function scheduleNextResetAlarm() {
+      clearResetAlarm();
+      var delay = computeNextResetDelayMs(quotaSnapshot);
+      if (delay === null) return;
+      var expectedKey = currentAccountKey;
+      resetAlarmTimer = setTimeout(function () {
+        resetAlarmTimer = null;
+        if (currentAccountKey !== expectedKey) return;
+        if (doc && doc.hidden) {
+          pendingResetRefresh = true;
+          return;
+        }
+        pendingResetRefresh = false;
+        triggerRemoteQuotaFetch(true);
+      }, delay);
+    }
 
     function parseStoredQuotaMap(raw) {
       if (!raw) return { version: 2, accounts: {} };
@@ -11627,6 +11875,8 @@
       if (nextEpoch) lastAuthEpoch = nextEpoch;
 
       // 账号变化时立即丢弃旧账号内存配额，避免新账号短暂展示或滞留旧账号额度
+      clearResetAlarm();
+      pendingResetRefresh = false;
       quotaSnapshot = null;
       hasLiveQuotaInSession = false;
       lastParsedQuotaDataRef = null;
@@ -11844,6 +12094,7 @@
           if (snap) {
             hasLiveQuotaInSession = true;
             quotaSnapshot = mergeQuotaSnapshots(quotaSnapshot, snap, true);
+            scheduleNextResetAlarm();
             saveStoredQuotaForAccount(currentAccountKey, quotaSnapshot);
             renderQuotaBadges();
             return true;
@@ -11877,9 +12128,11 @@
           if (!quotaSnapshot || !areQuotaGroupsEqual(quotaSnapshot.groups, merged.groups)) {
             changed = true;
             quotaSnapshot = merged;
+            scheduleNextResetAlarm();
             saveStoredQuotaForAccount(currentAccountKey, quotaSnapshot);
           } else {
             quotaSnapshot.updatedAt = merged.updatedAt;
+            if (!resetAlarmTimer) scheduleNextResetAlarm();
           }
         }
       }
@@ -11898,7 +12151,10 @@
               if (!quotaSnapshot || !areQuotaGroupsEqual(quotaSnapshot.groups, mergedRedux.groups)) {
                 changed = true;
                 quotaSnapshot = mergedRedux;
+                scheduleNextResetAlarm();
                 saveStoredQuotaForAccount(currentAccountKey, quotaSnapshot);
+              } else if (!resetAlarmTimer) {
+                scheduleNextResetAlarm();
               }
             }
           } catch (_) {}
@@ -11995,10 +12251,11 @@
       track.appendChild(fill);
       row.appendChild(track);
 
-      if (limitObj && limitObj.resetText) {
+      var resetLabel = formatLimitResetLabel(limitObj);
+      if (resetLabel) {
         var resetEl = doc.createElement('div');
         resetEl.setAttribute('data-agy-quota-reset', '1');
-        resetEl.textContent = limitObj.resetText;
+        resetEl.textContent = resetLabel;
         row.appendChild(resetEl);
       }
 
@@ -12271,10 +12528,12 @@
 
         var tipLines = [(groupData && groupData.label) || getQuotaGroupDisplayName(groupKey)];
         if (fivePct !== null) {
-          tipLines.push('5 小时限额：剩余 ' + fivePct + '%' + (groupData.fiveHour.resetText ? ('（' + groupData.fiveHour.resetText + '）') : ''));
+          var fiveReset = formatLimitResetLabel(groupData.fiveHour);
+          tipLines.push('5 小时限额：剩余 ' + fivePct + '%' + (fiveReset ? ('（' + fiveReset + '）') : ''));
         }
         if (weekPct !== null) {
-          tipLines.push('周限额：剩余 ' + weekPct + '%' + (groupData.weekly.resetText ? ('（' + groupData.weekly.resetText + '）') : ''));
+          var weekReset = formatLimitResetLabel(groupData.weekly);
+          tipLines.push('周限额：剩余 ' + weekPct + '%' + (weekReset ? ('（' + weekReset + '）') : ''));
         }
         if (fivePct === null && weekPct === null) {
           tipLines.push('请先在菜单中打开一次「用量」面板同步数据');
@@ -12308,46 +12567,46 @@
       return tid === QUOTA_BADGE_TEST_ID || tid === QUOTA_POPOVER_TEST_ID;
     }
 
+    function handleDomMutations(mutations) {
+      for (var i = 0; i < mutations.length; i++) {
+        var m = mutations[i];
+        if (m.type !== 'childList' || !m.addedNodes || m.addedNodes.length === 0) continue;
+        var tgt = m.target;
+        if (tgt && tgt.nodeType === 1 && tgt.closest &&
+            (tgt.closest('[data-testid="model-quota-panel"]') ||
+             tgt.closest('[data-testid="model-selector-trigger"]'))) {
+          scheduleQuotaUpdate(80);
+          return;
+        }
+        for (var j = 0; j < m.addedNodes.length; j++) {
+          var added = m.addedNodes[j];
+          if (!added || added.nodeType !== 1 || isOwnQuotaNode(added)) continue;
+          if ((added.getAttribute && added.getAttribute('data-testid') === 'model-quota-panel') ||
+              (added.querySelector && (added.querySelector('[data-testid="model-quota-panel"]') ||
+                added.querySelector('[data-testid="model-selector-trigger"]')))) {
+            scheduleQuotaUpdate(80);
+            return;
+          }
+        }
+      }
+    }
+
     function startQuotaObserver() {
       if (!doc.body) return;
-      var MO = g.MutationObserver || (typeof MutationObserver !== 'undefined' ? MutationObserver : null);
-      if (MO && !domObserver) {
-        // 不启用 characterData 监听，避免 AI 流式输出 token 时高频唤醒回调
-        domObserver = new MO(function (mutations) {
-          for (var i = 0; i < mutations.length; i++) {
-            var m = mutations[i];
-            if (m.type !== 'childList' || m.addedNodes.length === 0) continue;
-            var tgt = m.target;
-            if (tgt && tgt.nodeType === 1 && tgt.closest &&
-                (tgt.closest('[data-testid="autoscroll-viewport"]') ||
-                 tgt.closest('[data-testid="' + QUOTA_POPOVER_TEST_ID + '"]') ||
-                 tgt.closest('[data-testid="' + QUOTA_BADGE_TEST_ID + '"]'))) {
-              continue;
-            }
-            if (tgt && tgt.nodeType === 1 && tgt.closest &&
-                (tgt.closest('[data-testid="model-quota-panel"]') ||
-                 tgt.closest('[data-testid="model-selector-trigger"]'))) {
-              scheduleQuotaUpdate(80);
-              return;
-            }
-            for (var j = 0; j < m.addedNodes.length; j++) {
-              var added = m.addedNodes[j];
-              if (!added || added.nodeType !== 1 || isOwnQuotaNode(added)) continue;
-              if ((added.getAttribute && added.getAttribute('data-testid') === 'model-quota-panel') ||
-                  (added.querySelector && (added.querySelector('[data-testid="model-quota-panel"]') ||
-                    added.querySelector('[data-testid="model-selector-trigger"]')))) {
-                scheduleQuotaUpdate(80);
-                return;
-              }
-            }
+      if (!domBusUnsub) {
+        var bus = typeof getSharedDomBus === 'function' ? getSharedDomBus(g) : g.__AGY_DOM_BUS__;
+        if (bus && typeof bus.subscribe === 'function') {
+          domBusUnsub = bus.subscribe(handleDomMutations);
+        } else {
+          var MO = g.MutationObserver || (typeof MutationObserver !== 'undefined' ? MutationObserver : null);
+          if (MO) {
+            var fallbackObs = new MO(handleDomMutations);
+            try {
+              fallbackObs.observe(doc.body, { childList: true, subtree: true });
+              domBusUnsub = function () { fallbackObs.disconnect(); };
+            } catch (_) {}
           }
-        });
-        try {
-          domObserver.observe(doc.body, {
-            childList: true,
-            subtree: true
-          });
-        } catch (_) {}
+        }
       }
 
       if (typeof g.addEventListener === 'function') {
@@ -12357,6 +12616,7 @@
             var incoming = mapObj && mapObj.accounts ? mapObj.accounts[currentAccountKey] : null;
             if (incoming && incoming.groups && (!quotaSnapshot || (incoming.updatedAt || 0) >= (quotaSnapshot.updatedAt || 0))) {
               quotaSnapshot = mergeQuotaSnapshots(quotaSnapshot, incoming, true);
+              scheduleNextResetAlarm();
               scheduleQuotaUpdate(60);
             }
           }
@@ -12364,20 +12624,24 @@
         g.addEventListener('popstate', function () {
           scheduleQuotaUpdate(80);
         });
+        g.addEventListener('pagehide', clearResetAlarm);
       }
       if (typeof doc.addEventListener === 'function') {
         doc.addEventListener('visibilitychange', function () {
           if (!doc.hidden) {
             var st = cachedStore ? cachedStore.getState() : null;
             ensureAccountIdentity(st);
+            var forceForReset = pendingResetRefresh;
+            pendingResetRefresh = false;
             var targetKey = currentAccountKey;
             loadStoredQuotaForAccount(targetKey).then(function (stored) {
               if (currentAccountKey !== targetKey) return;
               if (stored && (!quotaSnapshot || (stored.updatedAt || 0) > (quotaSnapshot.updatedAt || 0))) {
                 quotaSnapshot = mergeQuotaSnapshots(quotaSnapshot, stored, true);
+                scheduleNextResetAlarm();
               }
               scheduleQuotaUpdate(120);
-              triggerRemoteQuotaFetch(false);
+              triggerRemoteQuotaFetch(forceForReset);
             });
           }
         });
@@ -12388,6 +12652,7 @@
         if (currentAccountKey !== bootKey) return;
         if (stored && !hasLiveQuotaInSession) {
           quotaSnapshot = stored;
+          scheduleNextResetAlarm();
         }
         scheduleQuotaUpdate(120);
       });
@@ -12727,6 +12992,33 @@
       }, typeof delayMs === 'number' ? delayMs : 100);
     }
 
+    function handleTitleBodyMutations(mutations) {
+      var currentPath = doc.location ? doc.location.pathname : '';
+      if (currentPath !== lastPathname) {
+        lastPathname = currentPath;
+        scheduleSync(80);
+        return;
+      }
+      for (var i = 0; i < mutations.length; i++) {
+        var m = mutations[i];
+        if (m.type === 'attributes') {
+          scheduleSync(80);
+          return;
+        }
+        if (m.type === 'childList' && m.target && m.target.nodeType === 1) {
+          var tgt = m.target;
+          if (tgt.closest && tgt.closest('[data-testid="autoscroll-viewport"]')) continue;
+          var tid = tgt.getAttribute ? tgt.getAttribute('data-testid') : '';
+          if (tid === 'conversation-list-sidebar' || tid === 'conversation-row-sidebar' ||
+              tid === 'conversation-view' || tid === 'breadcrumb-segment' ||
+              (tgt.closest && tgt.closest('[data-testid="conversation-list-sidebar"]'))) {
+            scheduleSync(120);
+            return;
+          }
+        }
+      }
+    }
+
     function startObservers() {
       var MO = g.MutationObserver || (typeof MutationObserver !== 'undefined' ? MutationObserver : null);
       if (MO && doc.head && !titleObserver) {
@@ -12743,41 +13035,22 @@
         }
       }
 
-      if (MO && doc.body && !bodyObserver) {
-        bodyObserver = new MO(function (mutations) {
-          var currentPath = doc.location ? doc.location.pathname : '';
-          if (currentPath !== lastPathname) {
-            lastPathname = currentPath;
-            scheduleSync(80);
-            return;
-          }
-          for (var i = 0; i < mutations.length; i++) {
-            var m = mutations[i];
-            if (m.type === 'attributes') {
-              scheduleSync(80);
-              return;
-            }
-            if (m.type === 'childList' && m.target && m.target.nodeType === 1) {
-              var tgt = m.target;
-              if (tgt.closest && tgt.closest('[data-testid="autoscroll-viewport"]')) continue;
-              var tid = tgt.getAttribute ? tgt.getAttribute('data-testid') : '';
-              if (tid === 'conversation-list-sidebar' || tid === 'conversation-row-sidebar' ||
-                  tid === 'conversation-view' || tid === 'breadcrumb-segment' ||
-                  (tgt.closest && tgt.closest('[data-testid="conversation-list-sidebar"]'))) {
-                scheduleSync(120);
-                return;
-              }
-            }
-          }
-        });
-        try {
-          bodyObserver.observe(doc.body, {
-            childList: true,
-            subtree: true,
-            attributes: true,
-            attributeFilter: ['data-cascade-id', 'data-quotable-pane-cascade-id', 'aria-current', 'aria-selected', 'data-active']
-          });
-        } catch (_) {}
+      if (doc.body && !bodyObserver) {
+        var bus = typeof getSharedDomBus === 'function' ? getSharedDomBus(g) : g.__AGY_DOM_BUS__;
+        if (bus && typeof bus.subscribe === 'function') {
+          bodyObserver = bus.subscribe(handleTitleBodyMutations);
+        } else if (MO) {
+          var fallbackObs = new MO(handleTitleBodyMutations);
+          try {
+            fallbackObs.observe(doc.body, {
+              childList: true,
+              subtree: true,
+              attributes: true,
+              attributeFilter: ['data-cascade-id', 'data-quotable-pane-cascade-id', 'aria-current', 'aria-selected', 'data-active']
+            });
+            bodyObserver = fallbackObs;
+          } catch (_) {}
+        }
       }
 
       if (typeof g.addEventListener === 'function') {

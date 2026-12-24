@@ -311,6 +311,33 @@ function initPageTitleSync(root) {
     }, typeof delayMs === 'number' ? delayMs : 100);
   }
 
+  function handleTitleBodyMutations(mutations) {
+    var currentPath = doc.location ? doc.location.pathname : '';
+    if (currentPath !== lastPathname) {
+      lastPathname = currentPath;
+      scheduleSync(80);
+      return;
+    }
+    for (var i = 0; i < mutations.length; i++) {
+      var m = mutations[i];
+      if (m.type === 'attributes') {
+        scheduleSync(80);
+        return;
+      }
+      if (m.type === 'childList' && m.target && m.target.nodeType === 1) {
+        var tgt = m.target;
+        if (tgt.closest && tgt.closest('[data-testid="autoscroll-viewport"]')) continue;
+        var tid = tgt.getAttribute ? tgt.getAttribute('data-testid') : '';
+        if (tid === 'conversation-list-sidebar' || tid === 'conversation-row-sidebar' ||
+            tid === 'conversation-view' || tid === 'breadcrumb-segment' ||
+            (tgt.closest && tgt.closest('[data-testid="conversation-list-sidebar"]'))) {
+          scheduleSync(120);
+          return;
+        }
+      }
+    }
+  }
+
   function startObservers() {
     var MO = g.MutationObserver || (typeof MutationObserver !== 'undefined' ? MutationObserver : null);
     if (MO && doc.head && !titleObserver) {
@@ -327,41 +354,22 @@ function initPageTitleSync(root) {
       }
     }
 
-    if (MO && doc.body && !bodyObserver) {
-      bodyObserver = new MO(function (mutations) {
-        var currentPath = doc.location ? doc.location.pathname : '';
-        if (currentPath !== lastPathname) {
-          lastPathname = currentPath;
-          scheduleSync(80);
-          return;
-        }
-        for (var i = 0; i < mutations.length; i++) {
-          var m = mutations[i];
-          if (m.type === 'attributes') {
-            scheduleSync(80);
-            return;
-          }
-          if (m.type === 'childList' && m.target && m.target.nodeType === 1) {
-            var tgt = m.target;
-            if (tgt.closest && tgt.closest('[data-testid="autoscroll-viewport"]')) continue;
-            var tid = tgt.getAttribute ? tgt.getAttribute('data-testid') : '';
-            if (tid === 'conversation-list-sidebar' || tid === 'conversation-row-sidebar' ||
-                tid === 'conversation-view' || tid === 'breadcrumb-segment' ||
-                (tgt.closest && tgt.closest('[data-testid="conversation-list-sidebar"]'))) {
-              scheduleSync(120);
-              return;
-            }
-          }
-        }
-      });
-      try {
-        bodyObserver.observe(doc.body, {
-          childList: true,
-          subtree: true,
-          attributes: true,
-          attributeFilter: ['data-cascade-id', 'data-quotable-pane-cascade-id', 'aria-current', 'aria-selected', 'data-active']
-        });
-      } catch (_) {}
+    if (doc.body && !bodyObserver) {
+      var bus = typeof getSharedDomBus === 'function' ? getSharedDomBus(g) : g.__AGY_DOM_BUS__;
+      if (bus && typeof bus.subscribe === 'function') {
+        bodyObserver = bus.subscribe(handleTitleBodyMutations);
+      } else if (MO) {
+        var fallbackObs = new MO(handleTitleBodyMutations);
+        try {
+          fallbackObs.observe(doc.body, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['data-cascade-id', 'data-quotable-pane-cascade-id', 'aria-current', 'aria-selected', 'data-active']
+          });
+          bodyObserver = fallbackObs;
+        } catch (_) {}
+      }
     }
 
     if (typeof g.addEventListener === 'function') {

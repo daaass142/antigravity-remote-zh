@@ -54,6 +54,7 @@ function build() {
 
   const autoTranslate = stripNodeExports(readUtf8('src/features/auto-translate.js'));
   const i18nEngine = stripNodeExports(readUtf8('src/core/i18n-engine.js'));
+  const domBus = stripNodeExports(readUtf8('src/core/dom-bus.js'));
   const uiEnhancements = stripNodeExports(readUtf8('src/features/ui-enhancements.js'));
   const branchIndicator = stripNodeExports(readUtf8('src/features/branch-indicator.js'));
   const quotaIndicator = stripNodeExports(readUtf8('src/features/quota-indicator.js'));
@@ -73,6 +74,8 @@ function build() {
     indentBlock(autoTranslate),
     '',
     indentBlock(i18nEngine),
+    '',
+    indentBlock(domBus),
     '',
     indentBlock(uiEnhancements),
     '',

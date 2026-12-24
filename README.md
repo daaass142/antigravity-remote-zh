@@ -1,6 +1,6 @@
 # antigravity-remote-zh
 
-Google Antigravity Remote Control 网页端中文汉化与界面增强油猴脚本（v2.7.3）。
+Google Antigravity Remote Control 网页端中文汉化与界面增强油猴脚本（v2.8.0）。
 
 ## 安装
 
@@ -25,6 +25,7 @@ src/
   meta.js                       # UserScript 元数据头
   main.js                       # 入口、来源校验与油猴菜单
   core/i18n-engine.js           # 文本替换与 MutationObserver 调度
+  core/dom-bus.js               # 共享 document.body 轻量化观察总线
   features/ui-enhancements.js   # 样式注入（描述换行、隐藏下载按钮）
   features/auto-translate.js    # Google 翻译自动补全与本地持久化词典
   features/branch-indicator.js  # Git 分支徽章与分支列表弹窗

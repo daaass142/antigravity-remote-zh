@@ -64,7 +64,7 @@ test('3. compiled UserScript has valid metadata, features, and v2.3.0 performanc
 
   assert.ok(script.startsWith('// ==UserScript==\n'), 'Must start with // ==UserScript==');
   assert.ok(script.includes('// ==/UserScript=='), 'Must contain // ==/UserScript==');
-  assert.match(script, /\/\/ @version\s+2\.7\.3/);
+  assert.match(script, /\/\/ @version\s+2\.8\.0/);
   assert.match(script, /\/\/ @grant\s+GM_xmlhttpRequest/);
   assert.match(script, /\/\/ @connect\s+translate\.googleapis\.com/);
   assert.match(script, /\/\/ @license\s+MIT/);
@@ -83,6 +83,7 @@ test('3. compiled UserScript has valid metadata, features, and v2.3.0 performanc
   assert.ok(script.includes('initPageTitleSync'), 'Must include page title sync feature');
   assert.ok(script.includes('agy-quota-badge'), 'Must include agy-quota-badge');
   assert.ok(script.includes('agy-quota-popover'), 'Must include agy-quota-popover');
+  assert.ok(script.includes('getSharedDomBus'), 'Must bundle shared DOM bus');
 
   assert.ok(script.includes('observer.takeRecords()'), 'Must use observer.takeRecords()');
   assert.ok(script.includes('[data-markdown-root]'), 'Must skip [data-markdown-root] streaming text');
@@ -638,6 +639,8 @@ test('10. model quota indicator parses model-quota-panel DOM, Redux state, and s
     getQuotaLevelColor,
     parseQuotaPanelDom,
     parseOfficialQuotaGroups,
+    parseResetTextToTimestamp,
+    computeNextResetDelayMs,
     extractQuotaFromReduxState,
     mergeQuotaSnapshots,
     areQuotaGroupsEqual,
@@ -842,4 +845,114 @@ test('10. model quota indicator parses model-quota-panel DOM, Redux state, and s
   assert.equal(areQuotaGroupsEqual(parsed.groups, replaced.groups), false);
   const quotaSrc = fs.readFileSync(path.join(ROOT_DIR, 'src/features/quota-indicator.js'), 'utf8');
   assert.doesNotMatch(quotaSrc, /characterData\s*:\s*true/, 'quota-indicator must not observe characterData on document.body');
+
+  // 7) resetTime 精准单次闹钟计算：取 6 小时内最早的未满限额 + 2.5s 缓冲，忽略 100% 和超窗口项
+  const baseNow = 1800000000000;
+  assert.equal(parseResetTextToTimestamp('3 小时 49 分钟后重置', baseNow), baseNow + (3 * 3600 + 49 * 60) * 1000);
+  assert.equal(parseResetTextToTimestamp('Resets in 2h 15m', baseNow), baseNow + (2 * 3600 + 15 * 60) * 1000);
+
+  const alarmDelay = computeNextResetDelayMs({
+    groups: {
+      gemini: {
+        fiveHour: { remaining: 49, resetAt: baseNow + 90 * 60 * 1000 },
+        weekly: { remaining: 86, resetAt: baseNow + 6 * 86400 * 1000 }
+      },
+      claudeGpt: {
+        fiveHour: { remaining: 100, resetAt: baseNow + 10 * 60 * 1000 },
+        weekly: { remaining: 50, resetAt: baseNow + 40 * 60 * 1000 }
+      }
+    }
+  }, baseNow);
+  assert.equal(alarmDelay, 40 * 60 * 1000 + 2500);
+
+  // 所有未满限额都在 6 小时之外时不创建无意义长定时器
+  const tooFarDelay = computeNextResetDelayMs({
+    groups: {
+      gemini: {
+        weekly: { remaining: 80, resetAt: baseNow + 12 * 3600 * 1000 }
+      }
+    }
+  }, baseNow);
+  assert.equal(tooFarDelay, null);
+});
+
+test('11. shared DOM bus multiplexes multiple subscribers onto a single MutationObserver', () => {
+  const {
+    filterDomBusMutations,
+    getSharedDomBus
+  } = require(path.join(ROOT_DIR, 'src/core/dom-bus.js'));
+
+  const viewportEl = {
+    nodeType: 1,
+    getAttribute: () => null,
+    closest: (sel) => (sel === '[data-testid="autoscroll-viewport"]' ? viewportEl : null)
+  };
+  const ownBadgeEl = {
+    nodeType: 1,
+    getAttribute: (a) => (a === 'data-testid' ? 'agy-quota-badge' : null),
+    closest: () => null
+  };
+  const foreignEl = {
+    nodeType: 1,
+    getAttribute: (a) => (a === 'data-testid' ? 'model-quota-panel' : null),
+    closest: () => null
+  };
+  const containerEl = {
+    nodeType: 1,
+    getAttribute: () => null,
+    closest: () => null
+  };
+
+  const filtered = filterDomBusMutations([
+    { type: 'childList', target: viewportEl, addedNodes: [foreignEl], removedNodes: [] },
+    { type: 'childList', target: containerEl, addedNodes: [ownBadgeEl], removedNodes: [] },
+    { type: 'childList', target: containerEl, addedNodes: [foreignEl], removedNodes: [] }
+  ]);
+  assert.equal(filtered.length, 1);
+  assert.equal(filtered[0].addedNodes[0], foreignEl);
+
+  let createdObservers = 0;
+  let disconnectCount = 0;
+  let capturedCallback = null;
+  let capturedOptions = null;
+  class FakeMutationObserver {
+    constructor(cb) {
+      createdObservers++;
+      capturedCallback = cb;
+    }
+    observe(_target, opts) {
+      capturedOptions = opts;
+    }
+    disconnect() {
+      disconnectCount++;
+    }
+  }
+
+  const fakeRoot = {
+    MutationObserver: FakeMutationObserver,
+    document: { body: containerEl, readyState: 'complete' }
+  };
+
+  const bus1 = getSharedDomBus(fakeRoot);
+  const bus2 = getSharedDomBus(fakeRoot);
+  assert.equal(bus1, bus2);
+
+  let countA = 0;
+  let countB = 0;
+  const unsubA = bus1.subscribe((muts) => { countA += muts.length; });
+  const unsubB = bus1.subscribe((muts) => { countB += muts.length; });
+
+  assert.equal(createdObservers, 1, 'Multiple subscribers must share exactly one MutationObserver');
+  assert.equal(bus1.getListenerCount(), 2);
+  assert.equal(capturedOptions.characterData, undefined, 'Shared DOM bus must not enable characterData');
+
+  capturedCallback([{ type: 'childList', target: containerEl, addedNodes: [foreignEl], removedNodes: [] }]);
+  assert.equal(countA, 1);
+  assert.equal(countB, 1);
+
+  unsubA();
+  assert.equal(disconnectCount, 0);
+  unsubB();
+  assert.equal(disconnectCount, 1);
+  assert.equal(bus1.isObserving(), false);
 });

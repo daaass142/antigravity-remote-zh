@@ -1160,45 +1160,55 @@ function initBranchIndicator(root) {
     return tid === BADGE_TEST_ID || tid === POPOVER_TEST_ID;
   }
 
-  function startBranchObserver() {
-    if (!document.body) return;
-    var MO = g.MutationObserver || (typeof MutationObserver !== 'undefined' ? MutationObserver : null);
-    if (MO && !domObserver) {
-      domObserver = new MO(function (mutations) {
-        for (var i = 0; i < mutations.length; i++) {
-          var m = mutations[i];
-          if (m.type === 'attributes' &&
-              (m.attributeName === 'data-cascade-id' || m.attributeName === 'data-quotable-pane-cascade-id')) {
-            scheduleBranchUpdate(80);
+  function handleBranchMutations(mutations) {
+    for (var i = 0; i < mutations.length; i++) {
+      var m = mutations[i];
+      if (m.type === 'attributes' &&
+          (m.attributeName === 'data-cascade-id' || m.attributeName === 'data-quotable-pane-cascade-id')) {
+        scheduleBranchUpdate(80);
+        return;
+      }
+      if (m.type === 'childList' && (m.addedNodes.length > 0 || m.removedNodes.length > 0)) {
+        var tgt = m.target;
+        if (tgt && tgt.nodeType === 1 && tgt.closest &&
+            (tgt.closest('[data-testid="autoscroll-viewport"]') || tgt.closest('[data-testid="' + POPOVER_TEST_ID + '"]'))) {
+          continue;
+        }
+        for (var j = 0; j < m.addedNodes.length; j++) {
+          if (!isOwnOverlayNode(m.addedNodes[j])) {
+            scheduleBranchUpdate(160);
             return;
           }
-          if (m.type === 'childList' && (m.addedNodes.length > 0 || m.removedNodes.length > 0)) {
-            var tgt = m.target;
-            if (tgt && tgt.nodeType === 1 && tgt.closest &&
-                (tgt.closest('[data-testid="autoscroll-viewport"]') || tgt.closest('[data-testid="' + POPOVER_TEST_ID + '"]'))) {
-              continue;
-            }
-            for (var j = 0; j < m.addedNodes.length; j++) {
-              if (!isOwnOverlayNode(m.addedNodes[j])) {
-                scheduleBranchUpdate(160);
-                return;
-              }
-            }
-            for (var k = 0; k < m.removedNodes.length; k++) {
-              if (!isOwnOverlayNode(m.removedNodes[k])) {
-                scheduleBranchUpdate(160);
-                return;
-              }
-            }
+        }
+        for (var k = 0; k < m.removedNodes.length; k++) {
+          if (!isOwnOverlayNode(m.removedNodes[k])) {
+            scheduleBranchUpdate(160);
+            return;
           }
         }
-      });
-      domObserver.observe(document.body, {
-        childList: true,
-        subtree: true,
-        attributes: true,
-        attributeFilter: ['data-cascade-id', 'data-quotable-pane-cascade-id']
-      });
+      }
+    }
+  }
+
+  function startBranchObserver() {
+    if (!document.body) return;
+    if (!domObserver) {
+      var bus = typeof getSharedDomBus === 'function' ? getSharedDomBus(g) : g.__AGY_DOM_BUS__;
+      if (bus && typeof bus.subscribe === 'function') {
+        domObserver = bus.subscribe(handleBranchMutations);
+      } else {
+        var MO = g.MutationObserver || (typeof MutationObserver !== 'undefined' ? MutationObserver : null);
+        if (MO) {
+          var fallbackObs = new MO(handleBranchMutations);
+          fallbackObs.observe(document.body, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['data-cascade-id', 'data-quotable-pane-cascade-id']
+          });
+          domObserver = fallbackObs;
+        }
+      }
     }
     scheduleBranchUpdate(200);
     setTimeout(function () { scheduleBranchUpdate(0); }, 1000);
