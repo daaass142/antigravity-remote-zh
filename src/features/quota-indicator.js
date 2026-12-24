@@ -1,7 +1,43 @@
 // 在模型选择器旁常驻展示当前模型的 5 小时限额与周限额，点击可查看全部模型分组详情
-var QUOTA_STORAGE_KEY = 'agy_remote_zh_quota_v1';
+var QUOTA_STORAGE_KEY = 'agy_remote_zh_quota_v2';
 var QUOTA_BADGE_TEST_ID = 'agy-quota-badge';
 var QUOTA_POPOVER_TEST_ID = 'agy-quota-popover';
+var MAX_QUOTA_ACCOUNT_CACHE = 16;
+
+function hashAccountString(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  var h = 2166136261;
+  for (var i = 0; i < raw.length; i++) {
+    h ^= raw.charCodeAt(i);
+    h = Math.imul ? Math.imul(h, 16777619) : ((h * 16777619) >>> 0);
+  }
+  return (h >>> 0).toString(16).padStart(8, '0');
+}
+
+function resolveQuotaAccountKey(state, doc) {
+  var email = state && state.userStatus && typeof state.userStatus.email === 'string'
+    ? state.userStatus.email.trim().toLowerCase()
+    : '';
+  if (email) {
+    return 'e:' + hashAccountString(email);
+  }
+  var pathname = doc && doc.location && typeof doc.location.pathname === 'string'
+    ? doc.location.pathname
+    : '';
+  var slotMatch = pathname.match(/\/u\/(\d+)(?:\/|$)/);
+  return 'u:' + (slotMatch ? slotMatch[1] : '0');
+}
+
+function resolveAuthSessionEpoch(state) {
+  if (!state || typeof state !== 'object') return '';
+  var auth = state.authState;
+  if (!auth || typeof auth !== 'object') return '';
+  var epoch = typeof auth.accountSessionEpoch === 'number' ? auth.accountSessionEpoch : 0;
+  var succ = auth.current && auth.current.context && typeof auth.current.context.authSuccessCount === 'number'
+    ? auth.current.context.authSuccessCount
+    : 0;
+  return epoch + ':' + succ;
+}
 
 function normalizeQuotaGroupKey(rawLabel) {
   if (!rawLabel || typeof rawLabel !== 'string') return '';
@@ -419,9 +455,9 @@ function extractQuotaFromReduxState(state) {
   };
 }
 
-function mergeQuotaSnapshots(baseSnap, incomingSnap) {
+function mergeQuotaSnapshots(baseSnap, incomingSnap, replaceAll) {
   if (!incomingSnap || !incomingSnap.groups) return baseSnap || null;
-  var baseGroups = (baseSnap && baseSnap.groups) ? baseSnap.groups : {};
+  var baseGroups = (!replaceAll && baseSnap && baseSnap.groups) ? baseSnap.groups : {};
   var mergedGroups = {};
   var allKeys = ['gemini', 'claudeGpt'];
 
@@ -480,6 +516,9 @@ function initQuotaIndicator(root) {
   g.__AGY_QUOTA_INDICATOR_INIT__ = true;
 
   var quotaSnapshot = null;
+  var currentAccountKey = resolveQuotaAccountKey(null, doc);
+  var lastAuthEpoch = '';
+  var hasLiveQuotaInSession = false;
   var cachedStore = null;
   var storeUnsub = null;
   var updateTimer = null;
@@ -490,51 +529,120 @@ function initQuotaIndicator(root) {
   var quotaFetchInFlight = false;
   var AUTO_FETCH_COOLDOWN_MS = 60000;
 
-  function parseStoredQuota(raw) {
-    if (!raw) return null;
-    if (typeof raw === 'object' && raw.groups) return raw;
+  function parseStoredQuotaMap(raw) {
+    if (!raw) return { version: 2, accounts: {} };
+    var parsed = raw;
     if (typeof raw === 'string') {
       try {
-        var parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object' && parsed.groups) return parsed;
-      } catch (_) {}
+        parsed = JSON.parse(raw);
+      } catch (_) {
+        return { version: 2, accounts: {} };
+      }
     }
-    return null;
+    if (parsed && typeof parsed === 'object' && parsed.version === 2 &&
+        parsed.accounts && typeof parsed.accounts === 'object' && !Array.isArray(parsed.accounts)) {
+      return parsed;
+    }
+    return { version: 2, accounts: {} };
   }
 
-  function loadStoredQuota() {
+  function loadStoredQuotaMap() {
     try {
       if (typeof GM_getValue === 'function') {
         var raw = GM_getValue(QUOTA_STORAGE_KEY, null);
         if (raw && typeof raw.then === 'function') {
-          return raw.then(parseStoredQuota, function () { return null; });
+          return raw.then(parseStoredQuotaMap, function () { return { version: 2, accounts: {} }; });
         }
-        return Promise.resolve(parseStoredQuota(raw));
+        return Promise.resolve(parseStoredQuotaMap(raw));
       }
     } catch (_) {}
     try {
       if (typeof localStorage !== 'undefined') {
-        return Promise.resolve(parseStoredQuota(localStorage.getItem(QUOTA_STORAGE_KEY)));
+        return Promise.resolve(parseStoredQuotaMap(localStorage.getItem(QUOTA_STORAGE_KEY)));
       }
     } catch (_) {}
-    return Promise.resolve(null);
+    return Promise.resolve({ version: 2, accounts: {} });
   }
 
-  function saveStoredQuota(snap) {
-    if (!snap || !snap.groups) return;
-    var payload = JSON.stringify(snap);
-    try {
-      if (typeof GM_setValue === 'function') {
-        var res = GM_setValue(QUOTA_STORAGE_KEY, payload);
-        if (res && typeof res.then === 'function') res.catch(function () {});
-        return;
+  function loadStoredQuotaForAccount(accountKey) {
+    if (!accountKey) return Promise.resolve(null);
+    return loadStoredQuotaMap().then(function (mapObj) {
+      var snap = mapObj && mapObj.accounts ? mapObj.accounts[accountKey] : null;
+      return (snap && typeof snap === 'object' && snap.groups) ? snap : null;
+    });
+  }
+
+  function saveStoredQuotaForAccount(accountKey, snap) {
+    if (!accountKey || !snap || !snap.groups) return;
+    loadStoredQuotaMap().then(function (mapObj) {
+      var accounts = (mapObj && mapObj.accounts) ? mapObj.accounts : {};
+      accounts[accountKey] = snap;
+
+      var keys = Object.keys(accounts);
+      if (keys.length > MAX_QUOTA_ACCOUNT_CACHE) {
+        keys.sort(function (a, b) {
+          var ta = (accounts[a] && accounts[a].updatedAt) || 0;
+          var tb = (accounts[b] && accounts[b].updatedAt) || 0;
+          return tb - ta;
+        });
+        for (var i = MAX_QUOTA_ACCOUNT_CACHE; i < keys.length; i++) {
+          delete accounts[keys[i]];
+        }
       }
-    } catch (_) {}
-    try {
-      if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(QUOTA_STORAGE_KEY, payload);
+
+      var payload = JSON.stringify({ version: 2, accounts: accounts });
+      try {
+        if (typeof GM_setValue === 'function') {
+          var res = GM_setValue(QUOTA_STORAGE_KEY, payload);
+          if (res && typeof res.then === 'function') res.catch(function () {});
+          return;
+        }
+      } catch (_) {}
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(QUOTA_STORAGE_KEY, payload);
+        }
+      } catch (_) {}
+    });
+  }
+
+  function ensureAccountIdentity(state) {
+    var nextKey = resolveQuotaAccountKey(state, doc);
+    var nextEpoch = resolveAuthSessionEpoch(state);
+    var keyChanged = nextKey !== currentAccountKey;
+    var epochChanged = !!(nextEpoch && lastAuthEpoch && nextEpoch !== lastAuthEpoch);
+
+    if (!lastAuthEpoch && nextEpoch) {
+      lastAuthEpoch = nextEpoch;
+    }
+    if (!keyChanged && !epochChanged) return false;
+
+    currentAccountKey = nextKey;
+    if (nextEpoch) lastAuthEpoch = nextEpoch;
+
+    // 账号变化时立即丢弃旧账号内存配额，避免新账号短暂展示或滞留旧账号额度
+    quotaSnapshot = null;
+    hasLiveQuotaInSession = false;
+    lastAutoFetchAt = 0;
+
+    var targetKey = currentAccountKey;
+    var targetEpoch = lastAuthEpoch;
+    loadStoredQuotaForAccount(targetKey).then(function (stored) {
+      if (currentAccountKey !== targetKey || lastAuthEpoch !== targetEpoch) return;
+      if (stored && !hasLiveQuotaInSession) {
+        quotaSnapshot = stored;
+        scheduleQuotaUpdate(30);
       }
-    } catch (_) {}
+    });
+
+    // 账号变更后强制拉取一次最新额度
+    setTimeout(function () {
+      if (currentAccountKey === targetKey) {
+        triggerRemoteQuotaFetch(true);
+      }
+    }, 150);
+
+    return true;
   }
 
   function findReduxStore() {
@@ -579,12 +687,25 @@ function initQuotaIndicator(root) {
 
     if (cachedStore && !storeUnsub && typeof cachedStore.subscribe === 'function') {
       try {
-        var lastStateRef = null;
+        var lastQuotaRef = null;
+        var lastUserStatusRef = null;
+        var lastAuthStateRef = null;
         storeUnsub = cachedStore.subscribe(function () {
           var st = cachedStore.getState();
-          if (!st || st === lastStateRef) return;
-          lastStateRef = st;
-          scheduleQuotaUpdate(400);
+          if (!st) return;
+          if (st.modelQuotaApi === lastQuotaRef &&
+              st.userStatus === lastUserStatusRef &&
+              st.authState === lastAuthStateRef) {
+            return;
+          }
+          lastQuotaRef = st.modelQuotaApi;
+          lastUserStatusRef = st.userStatus;
+          lastAuthStateRef = st.authState;
+          if (ensureAccountIdentity(st)) {
+            scheduleQuotaUpdate(50);
+          } else {
+            scheduleQuotaUpdate(250);
+          }
         });
       } catch (_) {}
     }
@@ -650,20 +771,32 @@ function initQuotaIndicator(root) {
     var fn = findRetrieveQuotaFn();
     if (typeof fn !== 'function') return Promise.resolve(false);
 
+    var store = findReduxStore();
+    if (store) {
+      try { ensureAccountIdentity(store.getState()); } catch (_) {}
+    }
+
+    var reqAccountKey = currentAccountKey;
+    var reqAuthEpoch = lastAuthEpoch;
     quotaFetchInFlight = true;
     lastAutoFetchAt = now;
     return Promise.resolve().then(function () {
       return fn(!!forceRefresh);
     }).then(function (res) {
       quotaFetchInFlight = false;
+      // 防止切换账号后，上一个账号的慢响应覆盖新账号配额
+      if (reqAccountKey !== currentAccountKey || (reqAuthEpoch && lastAuthEpoch && reqAuthEpoch !== lastAuthEpoch)) {
+        return false;
+      }
       var respGroups = (res && res.response && Array.isArray(res.response.groups))
         ? res.response.groups
         : (res && Array.isArray(res.groups) ? res.groups : null);
       if (respGroups) {
         var snap = parseOfficialQuotaGroups(respGroups, 'cloudCodeService');
         if (snap) {
-          quotaSnapshot = mergeQuotaSnapshots(quotaSnapshot, snap);
-          saveStoredQuota(quotaSnapshot);
+          hasLiveQuotaInSession = true;
+          quotaSnapshot = mergeQuotaSnapshots(quotaSnapshot, snap, true);
+          saveStoredQuotaForAccount(currentAccountKey, quotaSnapshot);
           renderQuotaBadges();
           return true;
         }
@@ -677,32 +810,42 @@ function initQuotaIndicator(root) {
 
   function syncQuotaData() {
     var changed = false;
+    var store = findReduxStore();
+    var state = null;
+    if (store) {
+      try { state = store.getState(); } catch (_) { state = null; }
+    }
+    if (ensureAccountIdentity(state)) {
+      changed = true;
+    }
 
     // 1. 优先从已打开的原生 [data-testid="model-quota-panel"] DOM 精确读取
     var panels = doc.querySelectorAll('[data-testid="model-quota-panel"]');
     for (var i = 0; i < panels.length; i++) {
       var fromDom = parseQuotaPanelDom(panels[i]);
       if (fromDom) {
-        var merged = mergeQuotaSnapshots(quotaSnapshot, fromDom);
+        hasLiveQuotaInSession = true;
+        var merged = mergeQuotaSnapshots(quotaSnapshot, fromDom, true);
         if (!quotaSnapshot || JSON.stringify(quotaSnapshot.groups) !== JSON.stringify(merged.groups)) {
           changed = true;
         }
         quotaSnapshot = merged;
-        saveStoredQuota(quotaSnapshot);
+        saveStoredQuotaForAccount(currentAccountKey, quotaSnapshot);
       }
     }
 
     // 2. 尝试从 Redux Store 同步（不打开菜单时也能自动刷新）
-    var store = findReduxStore();
-    if (store) {
+    if (state) {
       try {
-        var fromRedux = extractQuotaFromReduxState(store.getState());
+        var fromRedux = extractQuotaFromReduxState(state);
         if (fromRedux) {
-          var mergedRedux = mergeQuotaSnapshots(quotaSnapshot, fromRedux);
+          var isOfficial = fromRedux.source === 'modelQuotaApi';
+          if (isOfficial) hasLiveQuotaInSession = true;
+          var mergedRedux = mergeQuotaSnapshots(quotaSnapshot, fromRedux, isOfficial);
           if (!quotaSnapshot || JSON.stringify(quotaSnapshot.groups) !== JSON.stringify(mergedRedux.groups)) {
             changed = true;
             quotaSnapshot = mergedRedux;
-            saveStoredQuota(quotaSnapshot);
+            saveStoredQuotaForAccount(currentAccountKey, quotaSnapshot);
           }
         }
       } catch (_) {}
@@ -1161,20 +1304,28 @@ function initQuotaIndicator(root) {
     if (typeof g.addEventListener === 'function') {
       g.addEventListener('storage', function (ev) {
         if (ev && ev.key === QUOTA_STORAGE_KEY && ev.newValue) {
-          var incoming = parseStoredQuota(ev.newValue);
-          if (incoming) {
-            quotaSnapshot = mergeQuotaSnapshots(quotaSnapshot, incoming);
+          var mapObj = parseStoredQuotaMap(ev.newValue);
+          var incoming = mapObj && mapObj.accounts ? mapObj.accounts[currentAccountKey] : null;
+          if (incoming && incoming.groups && (!quotaSnapshot || (incoming.updatedAt || 0) >= (quotaSnapshot.updatedAt || 0))) {
+            quotaSnapshot = mergeQuotaSnapshots(quotaSnapshot, incoming, true);
             scheduleQuotaUpdate(60);
           }
         }
+      });
+      g.addEventListener('popstate', function () {
+        scheduleQuotaUpdate(80);
       });
     }
     if (typeof doc.addEventListener === 'function') {
       doc.addEventListener('visibilitychange', function () {
         if (!doc.hidden) {
-          loadStoredQuota().then(function (stored) {
+          var st = cachedStore ? cachedStore.getState() : null;
+          ensureAccountIdentity(st);
+          var targetKey = currentAccountKey;
+          loadStoredQuotaForAccount(targetKey).then(function (stored) {
+            if (currentAccountKey !== targetKey) return;
             if (stored && (!quotaSnapshot || (stored.updatedAt || 0) > (quotaSnapshot.updatedAt || 0))) {
-              quotaSnapshot = mergeQuotaSnapshots(quotaSnapshot, stored);
+              quotaSnapshot = mergeQuotaSnapshots(quotaSnapshot, stored, true);
             }
             scheduleQuotaUpdate(120);
             triggerRemoteQuotaFetch(false);
@@ -1183,22 +1334,26 @@ function initQuotaIndicator(root) {
       });
     }
 
-    loadStoredQuota().then(function (stored) {
-      if (stored) {
-        quotaSnapshot = mergeQuotaSnapshots(quotaSnapshot, stored);
+    var bootKey = currentAccountKey;
+    loadStoredQuotaForAccount(bootKey).then(function (stored) {
+      if (currentAccountKey !== bootKey) return;
+      if (stored && !hasLiveQuotaInSession) {
+        quotaSnapshot = stored;
       }
-      scheduleQuotaUpdate(150);
+      scheduleQuotaUpdate(120);
     });
     setTimeout(function () {
       scheduleQuotaUpdate(0);
-      triggerRemoteQuotaFetch(false);
-    }, 1200);
+      if (!hasLiveQuotaInSession) triggerRemoteQuotaFetch(true);
+    }, 1000);
     setTimeout(function () {
       scheduleQuotaUpdate(0);
-      if (!quotaSnapshot || !quotaSnapshot.groups) {
-        triggerRemoteQuotaFetch(false);
-      }
-    }, 3000);
+      if (!hasLiveQuotaInSession) triggerRemoteQuotaFetch(true);
+    }, 2800);
+    setTimeout(function () {
+      scheduleQuotaUpdate(0);
+      if (!hasLiveQuotaInSession) triggerRemoteQuotaFetch(true);
+    }, 5500);
   }
 
   if (doc.readyState === 'loading' && typeof doc.addEventListener === 'function') {
@@ -1214,6 +1369,9 @@ function initQuotaIndicator(root) {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     QUOTA_STORAGE_KEY: QUOTA_STORAGE_KEY,
+    hashAccountString: hashAccountString,
+    resolveQuotaAccountKey: resolveQuotaAccountKey,
+    resolveAuthSessionEpoch: resolveAuthSessionEpoch,
     normalizeQuotaGroupKey: normalizeQuotaGroupKey,
     getQuotaGroupDisplayName: getQuotaGroupDisplayName,
     getQuotaLevelColor: getQuotaLevelColor,

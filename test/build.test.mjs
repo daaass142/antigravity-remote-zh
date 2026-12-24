@@ -64,7 +64,7 @@ test('3. compiled UserScript has valid metadata, features, and v2.3.0 performanc
 
   assert.ok(script.startsWith('// ==UserScript==\n'), 'Must start with // ==UserScript==');
   assert.ok(script.includes('// ==/UserScript=='), 'Must contain // ==/UserScript==');
-  assert.match(script, /\/\/ @version\s+2\.7\.1/);
+  assert.match(script, /\/\/ @version\s+2\.7\.2/);
   assert.match(script, /\/\/ @grant\s+GM_xmlhttpRequest/);
   assert.match(script, /\/\/ @connect\s+translate\.googleapis\.com/);
   assert.match(script, /\/\/ @license\s+MIT/);
@@ -631,6 +631,9 @@ test('9. page title sync resolves session title from Redux/DOM and updates docum
 
 test('10. model quota indicator parses model-quota-panel DOM, Redux state, and switches groups by active model', () => {
   const {
+    hashAccountString,
+    resolveQuotaAccountKey,
+    resolveAuthSessionEpoch,
     normalizeQuotaGroupKey,
     getQuotaLevelColor,
     parseQuotaPanelDom,
@@ -799,4 +802,32 @@ test('10. model quota indicator parses model-quota-panel DOM, Redux state, and s
     querySelector: () => ({ textContent: 'Claude Opus 4.6' })
   });
   assert.equal(claudeModel.groupKey, 'claudeGpt');
+
+  // 5) 多账号隔离：不同 email / 不同 /u/N 路径生成独立哈希账号键，避免切号后串用旧额度
+  const acctA = resolveQuotaAccountKey({ userStatus: { email: 'Alice@Example.com' } }, { location: { pathname: '/u/0/remote/abc' } });
+  const acctASame = resolveQuotaAccountKey({ userStatus: { email: '  alice@example.com ' } }, { location: { pathname: '/u/1/remote/def' } });
+  const acctB = resolveQuotaAccountKey({ userStatus: { email: 'bob@example.com' } }, { location: { pathname: '/u/0/remote/abc' } });
+  assert.equal(acctA, acctASame);
+  assert.notEqual(acctA, acctB);
+  assert.ok(acctA.startsWith('e:') && !acctA.includes('alice'));
+  assert.equal(hashAccountString('alice@example.com').length, 8);
+
+  // Redux 尚未就绪时回退按 Google 多账号路径 /u/N 隔离
+  assert.equal(resolveQuotaAccountKey(null, { location: { pathname: '/u/1/remote/abc' } }), 'u:1');
+  assert.equal(resolveQuotaAccountKey(null, { location: { pathname: '/u/2/remote/abc' } }), 'u:2');
+  assert.equal(resolveQuotaAccountKey(null, { location: { pathname: '/remote/abc' } }), 'u:0');
+
+  assert.equal(
+    resolveAuthSessionEpoch({ authState: { accountSessionEpoch: 2, current: { context: { authSuccessCount: 3 } } } }),
+    '2:3'
+  );
+
+  // 完整官方数据覆盖模式（replaceAll=true）不会残留旧快照分组
+  const replaced = mergeQuotaSnapshots(parsed, {
+    groups: { gemini: { label: 'Gemini 模型', fiveHour: { remaining: 90, resetText: '' }, weekly: null } },
+    updatedAt: Date.now(),
+    source: 'cloudCodeService'
+  }, true);
+  assert.equal(replaced.groups.gemini.fiveHour.remaining, 90);
+  assert.equal(replaced.groups.claudeGpt, undefined);
 });
