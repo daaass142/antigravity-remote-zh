@@ -291,11 +291,17 @@ function initPageTitleSync(root) {
     if (sessionTitle) {
       if (doc.title !== targetTitle) {
         doc.title = targetTitle;
+        if (g.__AGY_DEBUG_ENABLED__ && typeof g.__AGY_DEBUG_LOG__ === 'function') {
+          g.__AGY_DEBUG_LOG__('title', '同步会话标题', targetTitle);
+        }
       }
       lastAppliedTitle = targetTitle;
     } else if (lastAppliedTitle !== null) {
       if (doc.title === lastAppliedTitle || doc.title === '谷歌反重力') {
         doc.title = defaultTitle;
+        if (g.__AGY_DEBUG_ENABLED__ && typeof g.__AGY_DEBUG_LOG__ === 'function') {
+          g.__AGY_DEBUG_LOG__('title', '恢复默认标题', defaultTitle);
+        }
       }
       lastAppliedTitle = null;
     } else if (doc.title === '谷歌反重力') {

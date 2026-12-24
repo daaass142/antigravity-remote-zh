@@ -27,6 +27,12 @@ function build() {
   if (!meta.startsWith('// ==UserScript==') || !meta.includes('// ==/UserScript==')) {
     throw new Error('src/meta.js must contain a valid ==UserScript== header block.');
   }
+  const pkg = JSON.parse(readUtf8('package.json'));
+  const scriptVersion = String(pkg.version || '').trim();
+  const metaVersionMatch = meta.match(/\/\/ @version\s+(\S+)/);
+  if (!scriptVersion || !metaVersionMatch || metaVersionMatch[1] !== scriptVersion) {
+    throw new Error(`Version mismatch: package.json=${scriptVersion}, src/meta.js=${metaVersionMatch ? metaVersionMatch[1] : 'missing'}`);
+  }
 
   const exact = JSON.parse(readUtf8('src/i18n/exact.json'));
   const extra = JSON.parse(readUtf8('src/i18n/extra.json'));
@@ -68,6 +74,8 @@ function build() {
     '',
     '(function () {',
     "  'use strict';",
+    '',
+    indentBlock('var AGY_SCRIPT_VERSION = ' + JSON.stringify(scriptVersion) + ';'),
     '',
     indentBlock('var I18N_DATA = ' + i18nDataJson + ';'),
     '',

@@ -64,7 +64,10 @@ test('3. compiled UserScript has valid metadata, features, and v2.3.0 performanc
 
   assert.ok(script.startsWith('// ==UserScript==\n'), 'Must start with // ==UserScript==');
   assert.ok(script.includes('// ==/UserScript=='), 'Must contain // ==/UserScript==');
-  assert.match(script, /\/\/ @version\s+2\.8\.0/);
+  assert.match(script, /\/\/ @version\s+2\.8\.1/);
+  assert.ok(script.includes('var AGY_SCRIPT_VERSION = "2.8.1";'), 'Must inject AGY_SCRIPT_VERSION matching package.json');
+  assert.ok(script.includes('当前版本：v'), 'Must display version in userscript menu');
+  assert.ok(script.includes('Debug 调试模式'), 'Must include Debug toggle in userscript menu');
   assert.match(script, /\/\/ @grant\s+GM_xmlhttpRequest/);
   assert.match(script, /\/\/ @connect\s+translate\.googleapis\.com/);
   assert.match(script, /\/\/ @license\s+MIT/);
@@ -96,7 +99,7 @@ test('3. compiled UserScript has valid metadata, features, and v2.3.0 performanc
 
 test('4. i18n engine unit tests', () => {
   const { createI18nEngine } = require(path.join(ROOT_DIR, 'src/core/i18n-engine.js'));
-  const { parseEnabledValue } = require(path.join(ROOT_DIR, 'src/main.js'));
+  const { parseEnabledValue, parseDebugValue, resolveScriptVersion } = require(path.join(ROOT_DIR, 'src/main.js'));
   const exact = JSON.parse(fs.readFileSync(exactPath, 'utf8'));
   const patterns = JSON.parse(fs.readFileSync(patternsPath, 'utf8'));
 
@@ -128,6 +131,17 @@ test('4. i18n engine unit tests', () => {
   assert.equal(parseEnabledValue('false'), false);
   assert.equal(parseEnabledValue(0), false);
   assert.equal(parseEnabledValue('0'), false);
+
+  assert.equal(parseDebugValue(undefined), false);
+  assert.equal(parseDebugValue(false), false);
+  assert.equal(parseDebugValue('false'), false);
+  assert.equal(parseDebugValue(0), false);
+  assert.equal(parseDebugValue(true), true);
+  assert.equal(parseDebugValue('true'), true);
+  assert.equal(parseDebugValue(1), true);
+  assert.equal(parseDebugValue('1'), true);
+  assert.equal(resolveScriptVersion('2.8.1'), '2.8.1');
+  assert.equal(resolveScriptVersion(''), 'dev');
 });
 
 test('5. branch discovery, smart sorting, capping, and search filtering unit tests', () => {

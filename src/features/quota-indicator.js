@@ -632,6 +632,12 @@ function initQuotaIndicator(root) {
   var AUTO_FETCH_COOLDOWN_MS = 60000;
   var ACTIVITY_FETCH_COOLDOWN_MS = 45000;
 
+  function debugLog(msg, detail) {
+    if (g.__AGY_DEBUG_ENABLED__ && typeof g.__AGY_DEBUG_LOG__ === 'function') {
+      g.__AGY_DEBUG_LOG__('quota', msg, detail);
+    }
+  }
+
   function clearResetAlarm() {
     if (resetAlarmTimer) {
       clearTimeout(resetAlarmTimer);
@@ -643,6 +649,7 @@ function initQuotaIndicator(root) {
     clearResetAlarm();
     var delay = computeNextResetDelayMs(quotaSnapshot);
     if (delay === null) return;
+    debugLog('已设置重置到点单次闹钟', { delaySeconds: Math.round(delay / 1000), accountKey: currentAccountKey });
     var expectedKey = currentAccountKey;
     resetAlarmTimer = setTimeout(function () {
       resetAlarmTimer = null;
@@ -750,6 +757,7 @@ function initQuotaIndicator(root) {
 
     currentAccountKey = nextKey;
     if (nextEpoch) lastAuthEpoch = nextEpoch;
+    debugLog('检测到账号切换，已清空旧账号配额并触发强刷', { accountKey: currentAccountKey, authEpoch: lastAuthEpoch });
 
     // 账号变化时立即丢弃旧账号内存配额，避免新账号短暂展示或滞留旧账号额度
     clearResetAlarm();
@@ -953,14 +961,17 @@ function initQuotaIndicator(root) {
 
     var reqAccountKey = currentAccountKey;
     var reqAuthEpoch = lastAuthEpoch;
+    var startedAt = Date.now();
     quotaFetchInFlight = true;
     lastAutoFetchAt = now;
+    debugLog('发起远端额度拉取', { forceRefresh: !!forceRefresh, accountKey: reqAccountKey });
     return Promise.resolve().then(function () {
       return fn(!!forceRefresh);
     }).then(function (res) {
       quotaFetchInFlight = false;
       // 防止切换账号后，上一个账号的慢响应覆盖新账号配额
       if (reqAccountKey !== currentAccountKey || (reqAuthEpoch && lastAuthEpoch && reqAuthEpoch !== lastAuthEpoch)) {
+        debugLog('丢弃过期的旧账号响应', { reqAccountKey: reqAccountKey, currentAccountKey: currentAccountKey });
         return false;
       }
       var respGroups = (res && res.response && Array.isArray(res.response.groups))
@@ -974,12 +985,15 @@ function initQuotaIndicator(root) {
           scheduleNextResetAlarm();
           saveStoredQuotaForAccount(currentAccountKey, quotaSnapshot);
           renderQuotaBadges();
+          debugLog('远端额度同步成功', { elapsedMs: Date.now() - startedAt, groups: quotaSnapshot.groups });
           return true;
         }
       }
+      debugLog('远端额度响应为空或无有效分组', { elapsedMs: Date.now() - startedAt });
       return false;
-    }, function () {
+    }, function (err) {
       quotaFetchInFlight = false;
+      debugLog('远端额度拉取失败', { elapsedMs: Date.now() - startedAt, error: err && err.message ? err.message : String(err || '') });
       return false;
     });
   }
@@ -1554,6 +1568,18 @@ function initQuotaIndicator(root) {
   }
 
   g.__AGY_RENDER_QUOTA__ = renderQuotaBadges;
+  g.__AGY_QUOTA_DIAG__ = function () {
+    return {
+      accountKey: currentAccountKey,
+      authEpoch: lastAuthEpoch || '',
+      hasLiveQuotaInSession: hasLiveQuotaInSession,
+      hasRetrieveFn: typeof cachedRetrieveFn === 'function',
+      source: quotaSnapshot ? quotaSnapshot.source : null,
+      updatedAt: quotaSnapshot ? quotaSnapshot.updatedAt : null,
+      hasResetAlarm: !!resetAlarmTimer,
+      groups: quotaSnapshot ? quotaSnapshot.groups : null
+    };
+  };
 }
 
 // @node-exports-start
